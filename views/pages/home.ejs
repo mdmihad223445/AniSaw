@@ -1,0 +1,123 @@
+<%
+// Layout wrapper
+const body_content = ``;
+%>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><%= title %></title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/main.css">
+</head>
+<body>
+<%- include('../partials/navbar') %>
+
+<div class="page-home">
+  <!-- Hero Banner -->
+  <% if (featured) { %>
+  <section class="hero-banner" style="background-image: url('<%= featured.banner || featured.poster || '/img/hero-bg.jpg' %>')">
+    <div class="hero-overlay"></div>
+    <div class="hero-content">
+      <h1 class="hero-title"><%= featured.title %></h1>
+      <p class="hero-subtitle"><%= (featured.synopsis || '').substring(0, 100) %>...</p>
+      <div class="hero-actions">
+        <a href="/anime/<%= featured.uuid %>" class="btn-white">Watch</a>
+        <form action="/api/list" method="POST" class="inline">
+          <input type="hidden" name="animeUuid" value="<%= featured.uuid %>">
+          <input type="hidden" name="status" value="to_watch">
+          <button type="submit" class="btn-outline-white">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg>
+            To Watch
+          </button>
+        </form>
+      </div>
+    </div>
+  </section>
+  <% } %>
+
+  <div class="home-content">
+    <!-- Special For You -->
+    <section class="home-section">
+      <h2 class="section-title">Special For You</h2>
+      <div class="anime-row">
+        <% for (const a of special) { %>
+        <a href="/anime/<%= a.uuid %>" class="anime-card">
+          <div class="anime-card-img">
+            <img src="<%= a.poster || '/img/no-poster.jpg' %>" alt="<%= a.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'">
+          </div>
+          <div class="anime-card-info">
+            <span class="anime-card-title"><%= a.title %></span>
+            <span class="anime-card-meta"><%= a.year %>, <%= JSON.parse(a.genres || '[]')[0] || 'Anime' %></span>
+          </div>
+        </a>
+        <% } %>
+      </div>
+    </section>
+
+    <!-- Featured Collections -->
+    <section class="home-section">
+      <h2 class="section-title">Featured Collections</h2>
+      <div class="collections-row">
+        <% for (const c of collections) { %>
+        <a href="/collections" class="collection-card-home">
+          <div class="collection-card-bg">
+            <div class="collection-stack">
+              <div class="stack-item"></div>
+              <div class="stack-item"></div>
+            </div>
+          </div>
+          <div class="collection-card-title"><%= c.title %></div>
+        </a>
+        <% } %>
+      </div>
+    </section>
+
+    <!-- Trending Now -->
+    <section class="home-section">
+      <h2 class="section-title">Trending Now</h2>
+      <div class="anime-row">
+        <% for (const a of trending) { %>
+        <a href="/anime/<%= a.uuid %>" class="anime-card trending-card">
+          <div class="anime-card-img">
+            <img src="<%= a.poster || '/img/no-poster.jpg' %>" alt="<%= a.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'">
+            <div class="trending-badge">★</div>
+          </div>
+          <div class="anime-card-info">
+            <span class="anime-card-title"><%= a.title %></span>
+            <span class="anime-card-meta"><%= a.year %>, <%= JSON.parse(a.genres || '[]')[0] || 'Anime' %></span>
+          </div>
+        </a>
+        <% } %>
+      </div>
+    </section>
+
+    <!-- Most Popular -->
+    <section class="home-section">
+      <h2 class="section-title">Most Popular</h2>
+      <div class="anime-grid-large">
+        <% for (const a of popular) { %>
+        <a href="/anime/<%= a.uuid %>" class="anime-card">
+          <div class="anime-card-img">
+            <img src="<%= a.poster || '/img/no-poster.jpg' %>" alt="<%= a.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'">
+          </div>
+          <div class="anime-card-info">
+            <span class="anime-card-title"><%= a.title %></span>
+            <span class="anime-card-meta"><%= a.year %>, <%= JSON.parse(a.genres || '[]')[0] || 'Anime' %></span>
+          </div>
+        </a>
+        <% } %>
+      </div>
+      <div class="show-more-wrap">
+        <a href="/catalog" class="btn-show-more">Show More</a>
+      </div>
+    </section>
+  </div>
+</div>
+
+<%- include('../partials/footer') %>
+<script src="/js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+version: '3.9'
+
+services:
+  anisaw:
+    build: .
+    container_name: anisaw-app
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - SESSION_SECRET=anisaw-change-this-in-production-2024
+    volumes:
+      - anisaw_data:/app/data
+      - anisaw_uploads:/app/public/uploads
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  anisaw_data:
+    driver: local
+  anisaw_uploads:
+    driver: local

@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><%= title %></title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/admin.css">
+</head>
+<body class="admin-body">
+<div class="admin-layout">
+  <%- include('../sidebar') %>
+  <div class="admin-main">
+    <%- include('../topbar', { title: 'Add New Anime' }) %>
+    <div class="admin-content">
+      <div class="admin-panel">
+        <form action="/admin/anime/create" method="POST" enctype="multipart/form-data">
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label>Title <span class="required">*</span></label>
+              <input type="text" name="title" required placeholder="e.g. Jujutsu Kaisen">
+            </div>
+            <div class="form-group">
+              <label>English Title</label>
+              <input type="text" name="title_english" placeholder="e.g. Jujutsu Kaisen">
+            </div>
+            <div class="form-group">
+              <label>Japanese Title</label>
+              <input type="text" name="title_japanese" placeholder="e.g. 呪術廻戦">
+            </div>
+            <div class="form-group">
+              <label>Studio</label>
+              <input type="text" name="studio" placeholder="e.g. MAPPA">
+            </div>
+            <div class="form-group">
+              <label>Year</label>
+              <input type="number" name="year" min="1960" max="2030" placeholder="2024">
+            </div>
+            <div class="form-group">
+              <label>Season</label>
+              <select name="season">
+                <option value="">— Select —</option>
+                <option>Winter</option><option>Spring</option><option>Summer</option><option>Fall</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Format</label>
+              <select name="format">
+                <option>TV</option><option>Movie</option><option>OVA</option><option>ONA</option><option>Special</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Airing Status</label>
+              <select name="status">
+                <option>Ongoing</option><option>Finished</option><option>Upcoming</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label>Synopsis</label>
+            <textarea name="synopsis" rows="4" placeholder="Describe the anime story..."></textarea>
+          </div>
+
+          <div class="form-group">
+            <label>Trailer URL (YouTube embed or direct)</label>
+            <input type="url" name="trailer_url" placeholder="https://www.youtube.com/embed/...">
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label>Genres (hold Ctrl/Cmd to select multiple)</label>
+              <select name="genres" multiple size="6" class="multi-select">
+                <% ['Action','Adventure','Comedy','Drama','Fantasy','Horror','Romance','Sci-Fi','Slice of Life','Sports','Supernatural','Thriller','Mystery','Psychological'].forEach(g => { %>
+                <option value="<%= g %>"><%= g %></option>
+                <% }) %>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Search Tags <span class="hint">(comma separated — help search, hidden from users)</span></label>
+              <textarea name="tags" rows="6" placeholder="gojo, itadori, sukuna, jjk, yuji, satoru..."></textarea>
+              <small class="form-hint">Tags are only used for search. Never shown to users.</small>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label>Poster Image</label>
+              <input type="file" name="poster" accept="image/*">
+              <small class="form-hint">Recommended: 300x450px</small>
+            </div>
+            <div class="form-group">
+              <label>Banner Image</label>
+              <input type="file" name="banner" accept="image/*">
+              <small class="form-hint">Recommended: 1920x500px</small>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <label class="check-label-admin">
+              <input type="checkbox" name="is_featured"> Mark as Featured (shown in hero banner)
+            </label>
+            <label class="check-label-admin">
+              <input type="checkbox" name="is_trending"> Mark as Trending
+            </label>
+          </div>
+
+          <div class="form-actions">
+            <a href="/admin/anime" class="btn-admin-secondary">Cancel</a>
+            <button type="submit" class="btn-admin-primary">Create Anime & Add Seasons →</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="/js/admin.js"></script>
+<script>
+const formatSel = document.querySelector('select[name="format"]');
+const btn = document.getElementById('create-btn');
+function updateBtn() {
+  const f = formatSel.value;
+  if (['Movie','OVA','ONA','Special'].includes(f)) {
+    btn.textContent = 'Create & Add Episodes →';
+  } else {
+    btn.textContent = 'Create & Add Seasons →';
+  }
+}
+if (formatSel && btn) { formatSel.addEventListener('change', updateBtn); updateBtn(); }
+</script>
+</body>
+</html>

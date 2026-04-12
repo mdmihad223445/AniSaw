@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><%= title %></title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/admin.css">
+</head>
+<body class="admin-body">
+<div class="admin-layout">
+  <%- include('./sidebar') %>
+  <div class="admin-main">
+    <%- include('./topbar', { title: 'Manage News' }) %>
+    <div class="admin-content">
+      <div class="admin-panel">
+        <h3>Create News Article</h3>
+        <form action="/admin/news/create" method="POST" enctype="multipart/form-data">
+          <div class="form-group">
+            <label>Title <span class="required">*</span></label>
+            <input type="text" name="title" required placeholder="News headline">
+          </div>
+          <div class="form-group">
+            <label>Excerpt</label>
+            <textarea name="excerpt" rows="2" placeholder="Short summary..."></textarea>
+          </div>
+          <div class="form-group">
+            <label>Content</label>
+            <textarea name="content" rows="6" placeholder="Full article content..."></textarea>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label>Thumbnail</label>
+              <input type="file" name="thumbnail" accept="image/*">
+            </div>
+            <div class="form-group" style="display:flex;align-items:flex-end;padding-bottom:4px">
+              <label class="check-label-admin">
+                <input type="checkbox" name="is_featured"> Featured (Hero)
+              </label>
+            </div>
+          </div>
+          <button type="submit" class="btn-admin-primary">Publish Article</button>
+        </form>
+      </div>
+
+      <div class="admin-panel">
+        <h3>All Articles</h3>
+        <table class="admin-table">
+          <thead><tr><th>Title</th><th>Featured</th><th>Date</th><th>Actions</th></tr></thead>
+          <tbody>
+            <% for (const n of news) { %>
+            <tr>
+              <td><%= n.title %></td>
+              <td><%= n.is_featured ? '⭐ Yes' : 'No' %></td>
+              <td><%= new Date(n.created_at).toLocaleDateString() %></td>
+              <td>
+                <form action="/admin/news/<%= n.id %>/delete" method="POST" onsubmit="return confirm('Delete this article?')" style="display:inline">
+                  <button class="btn-admin-sm danger">Delete</button>
+                </form>
+              </td>
+            </tr>
+            <% } %>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="/js/admin.js"></script>
+</body>
+</html>

@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><%= title %></title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/admin.css">
+  <style>
+    .db-section { margin-bottom: 32px; }
+    .db-section-title { font-size: 16px; font-weight: 700; margin-bottom: 16px; display: flex; align-items: center; gap: 10px; }
+    .db-section-title .badge { font-size: 11px; padding: 2px 10px; border-radius: 10px; font-weight: 600; background: rgba(59,130,246,.15); color: var(--accent); }
+    .db-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .db-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 24px; }
+    .db-card-title { font-size: 14px; font-weight: 700; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+    .db-card-desc { font-size: 12px; color: var(--text3); margin-bottom: 18px; line-height: 1.5; }
+    .export-btn { display: flex; align-items: center; gap: 8px; padding: 10px 20px; background: var(--accent-green); color: #fff; border: none; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; transition: all .2s; width: 100%; justify-content: center; }
+    .export-btn:hover { background: #16a34a; }
+    .import-area { border: 2px dashed var(--border2); border-radius: 8px; padding: 20px; text-align: center; cursor: pointer; transition: all .2s; margin-bottom: 12px; position: relative; }
+    .import-area:hover, .import-area.drag-over { border-color: var(--accent); background: rgba(59,130,246,.04); }
+    .import-area input[type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
+    .import-area-icon { font-size: 28px; margin-bottom: 6px; }
+    .import-area-text { font-size: 13px; color: var(--text2); }
+    .import-area-hint { font-size: 11px; color: var(--text3); margin-top: 3px; }
+    .file-chosen-label { font-size: 11px; color: var(--accent-green); margin-top: 6px; display: none; }
+    .import-mode { display: flex; gap: 8px; margin-bottom: 12px; }
+    .mode-option { flex: 1; }
+    .mode-option input { display: none; }
+    .mode-label { display: block; padding: 8px 12px; border: 1px solid var(--border2); border-radius: 8px; text-align: center; cursor: pointer; font-size: 12px; font-weight: 500; color: var(--text2); transition: all .15s; }
+    .mode-option input:checked + .mode-label { border-color: var(--accent); background: rgba(59,130,246,.1); color: var(--accent); }
+    .import-btn { display: flex; align-items: center; gap: 8px; padding: 10px 20px; background: var(--accent); color: #fff; border: none; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; transition: all .2s; width: 100%; justify-content: center; }
+    .import-btn:hover { background: #2563eb; }
+    .stats-mini { display: flex; gap: 16px; margin-bottom: 24px; }
+    .stat-mini { background: var(--bg3); border: 1px solid var(--border); border-radius: 8px; padding: 12px 18px; }
+    .stat-mini-num { font-size: 22px; font-weight: 700; }
+    .stat-mini-label { font-size: 11px; color: var(--text3); margin-top: 2px; }
+    .warning-box { background: rgba(245,158,11,.08); border: 1px solid rgba(245,158,11,.3); border-radius: 8px; padding: 12px 16px; font-size: 12px; color: var(--accent-yellow); margin-bottom: 16px; }
+    .warning-box strong { display: block; margin-bottom: 4px; }
+    .divider { height: 1px; background: var(--border); margin: 28px 0; }
+  </style>
+</head>
+<body class="admin-body">
+<div class="admin-layout">
+  <%- include('./sidebar') %>
+  <div class="admin-main">
+    <%- include('./topbar', { title: 'Database Manager' }) %>
+    <div class="admin-content">
+
+      <!-- Stats -->
+      <div class="stats-mini">
+        <div class="stat-mini"><div class="stat-mini-num"><%= stats.userCount %></div><div class="stat-mini-label">Users</div></div>
+        <div class="stat-mini"><div class="stat-mini-num"><%= stats.animeCount %></div><div class="stat-mini-label">Anime</div></div>
+        <div class="stat-mini"><div class="stat-mini-num"><%= stats.episodeCount %></div><div class="stat-mini-label">Episodes</div></div>
+        <div class="stat-mini"><div class="stat-mini-num"><%= stats.sourceCount %></div><div class="stat-mini-label">Video Sources</div></div>
+      </div>
+
+      <!-- ===== USERS SECTION ===== -->
+      <div class="db-section">
+        <div class="db-section-title">
+          👥 Users
+          <span class="badge">Accounts & Watch History</span>
+        </div>
+        <div class="db-cards">
+
+          <!-- Export Users -->
+          <div class="db-card">
+            <div class="db-card-title">⬇️ Export Users</div>
+            <div class="db-card-desc">
+              Downloads a JSON file containing all user accounts, watch lists, watch history, and collections.
+              Use this to back up user data before moving to a new server.
+            </div>
+            <a href="/admin/database/export/users" class="export-btn">
+              ⬇️ Download Users JSON
+            </a>
+          </div>
+
+          <!-- Import Users -->
+          <div class="db-card">
+            <div class="db-card-title">⬆️ Import Users</div>
+            <div class="db-card-desc">
+              Upload a previously exported users JSON file. Choose whether to skip existing users or overwrite their data.
+            </div>
+            <div class="warning-box">
+              <strong>⚠️ Note on passwords</strong>
+              Password hashes are not exported for security. Imported users will have a temporary password: <code>ChangeMe123!</code>
+            </div>
+            <form action="/admin/database/import/users" method="POST" enctype="multipart/form-data" id="import-users-form">
+              <div class="import-mode">
+                <div class="mode-option">
+                  <input type="radio" name="import_mode" id="um-skip" value="skip" checked>
+                  <label for="um-skip" class="mode-label">⏭ Skip Existing</label>
+                </div>
+                <div class="mode-option">
+                  <input type="radio" name="import_mode" id="um-overwrite" value="overwrite">
+                  <label for="um-overwrite" class="mode-label">🔄 Overwrite Existing</label>
+                </div>
+              </div>
+              <div class="import-area" id="users-drop-zone">
+                <input type="file" name="import_file" accept=".json" onchange="onImportFile(this,'users-chosen')">
+                <div class="import-area-icon">📂</div>
+                <div class="import-area-text">Click or drag & drop JSON file</div>
+                <div class="import-area-hint">anisaw-users-*.json</div>
+              </div>
+              <div class="file-chosen-label" id="users-chosen"></div>
+              <button type="submit" class="import-btn">⬆️ Import Users</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- ===== ANIME SECTION ===== -->
+      <div class="db-section">
+        <div class="db-section-title">
+          🎌 Anime
+          <span class="badge">All Anime, Seasons, Episodes & Sources</span>
+        </div>
+        <div class="db-cards">
+
+          <!-- Export Anime -->
+          <div class="db-card">
+            <div class="db-card-title">⬇️ Export Anime</div>
+            <div class="db-card-desc">
+              Downloads a JSON file with all anime, seasons, parts, episodes, video sources (URLs), and news articles.
+              Video files themselves are not included — only their URLs/paths.
+            </div>
+            <a href="/admin/database/export/anime" class="export-btn">
+              ⬇️ Download Anime JSON
+            </a>
+          </div>
+
+          <!-- Import Anime -->
+          <div class="db-card">
+            <div class="db-card-title">⬆️ Import Anime</div>
+            <div class="db-card-desc">
+              Upload a previously exported anime JSON file. Existing anime (matched by UUID) will be skipped or overwritten based on your choice.
+            </div>
+            <form action="/admin/database/import/anime" method="POST" enctype="multipart/form-data" id="import-anime-form">
+              <div class="import-mode">
+                <div class="mode-option">
+                  <input type="radio" name="import_mode" id="am-skip" value="skip" checked>
+                  <label for="am-skip" class="mode-label">⏭ Skip Existing</label>
+                </div>
+                <div class="mode-option">
+                  <input type="radio" name="import_mode" id="am-overwrite" value="overwrite">
+                  <label for="am-overwrite" class="mode-label">🔄 Overwrite Existing</label>
+                </div>
+              </div>
+              <div class="import-area" id="anime-drop-zone">
+                <input type="file" name="import_file" accept=".json" onchange="onImportFile(this,'anime-chosen')">
+                <div class="import-area-icon">📂</div>
+                <div class="import-area-text">Click or drag & drop JSON file</div>
+                <div class="import-area-hint">anisaw-anime-*.json</div>
+              </div>
+              <div class="file-chosen-label" id="anime-chosen"></div>
+              <button type="submit" class="import-btn">⬆️ Import Anime</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- Migration Guide -->
+      <div class="admin-panel">
+        <h3>📦 How to Migrate to a New Server</h3>
+        <ol style="line-height:2;font-size:13px;color:var(--text2);padding-left:20px;">
+          <li>On your current server (Railway/VPS), go to <strong>Database → Export Users</strong> → save the JSON</li>
+          <li>Go to <strong>Database → Export Anime</strong> → save the JSON</li>
+          <li>If you have uploaded video files in <code>public/uploads/videos/</code>, copy that folder too</li>
+          <li>Set up the new server and open the admin panel</li>
+          <li>Go to <strong>Database → Import Anime</strong> → upload the anime JSON</li>
+          <li>Go to <strong>Database → Import Users</strong> → upload the users JSON</li>
+          <li>Copy your video files to the new <code>public/uploads/videos/</code> folder</li>
+          <li>✅ Done! All anime, episodes and user accounts are restored</li>
+        </ol>
+        <div class="warning-box" style="margin-top:16px;">
+          <strong>⚠️ Railway Ephemeral Storage Warning</strong>
+          Railway's filesystem resets on every deploy. Uploaded video files will be lost. For permanent video storage on Railway, use <strong>external URLs</strong> (YouTube embeds, Google Drive, Mega, etc.) instead of file uploads. Export your data regularly as backup.
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+<script src="/js/admin.js"></script>
+<script>
+function onImportFile(input, labelId) {
+  const label = document.getElementById(labelId);
+  if (input.files && input.files[0]) {
+    const f = input.files[0];
+    const kb = (f.size / 1024).toFixed(0);
+    label.textContent = `✅ ${f.name} (${kb} KB)`;
+    label.style.display = 'block';
+  }
+}
+['users-drop-zone','anime-drop-zone'].forEach(id => {
+  const zone = document.getElementById(id);
+  if (!zone) return;
+  zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('drag-over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
+  zone.addEventListener('drop', e => {
+    e.preventDefault(); zone.classList.remove('drag-over');
+    const file = e.dataTransfer.files[0]; if (!file) return;
+    const input = zone.querySelector('input[type=file]');
+    const dt = new DataTransfer(); dt.items.add(file); input.files = dt.files;
+    input.dispatchEvent(new Event('change'));
+  });
+});
+</script>
+</body>
+</html>

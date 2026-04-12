@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><%= typeof title !== 'undefined' ? title : 'AniSaw' %></title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/main.css">
+  <link rel="icon" type="image/svg+xml" href="/img/favicon.svg">
+</head>
+<body>
+
+<%- include('../partials/navbar') %>
+
+<main>
+  <%- body %>
+</main>
+
+<%- include('../partials/footer') %>
+
+<div id="modal-overlay" class="modal-overlay hidden">
+  <div id="modal-content"></div>
+</div>
+
+<script src="/js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><%= title %></title>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/main.css">
+</head>
+<body class="watch-page-body">
+<%- include('../partials/navbar') %>
+
+<div class="watch-page">
+  <div class="watch-layout">
+    <!-- Player -->
+    <div class="watch-main">
+      <div class="video-player-wrap">
+        <% const defaultSource = sources[0]; %>
+        <% if (defaultSource) { %>
+          <% if (defaultSource.is_embed) { %>
+          <iframe id="main-player" src="<%= defaultSource.video_url %>" allowfullscreen frameborder="0" class="video-frame"></iframe>
+          <% } else { %>
+          <video id="main-player" controls class="video-player" 
+            data-anime-uuid="<%= anime.uuid %>"
+            data-episode-id="<%= episode.id %>"
+            data-season-id="<%= episode.season_id %>"
+            <% if (watchData) { %> data-resume="<%= watchData.current_time %>"<% } %>>
+            <source src="<%= defaultSource.video_url %>" type="video/mp4">
+            Your browser does not support video.
+          </video>
+          <% } %>
+        <% } else { %>
+        <div class="no-video-placeholder">
+          <div class="no-video-inner">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <p>No video source available for this episode.</p>
+            <p class="no-video-sub">Admin can add video sources in the admin panel.</p>
+          </div>
+        </div>
+        <% } %>
+      </div>
+
+      <!-- Language Selector -->
+      <% if (sources.length > 0) { %>
+      <div class="lang-selector-bar">
+        <span class="lang-label">Language:</span>
+        <div class="lang-btns">
+          <% for (const src of sources) { %>
+          <button class="lang-btn <%= src === sources[0] ? 'active' : '' %>"
+            data-url="<%= src.video_url %>"
+            data-embed="<%= src.is_embed %>"
+            data-lang="<%= src.language %>"
+            onclick="switchLanguage(this)">
+            <%= src.language %>
+          </button>
+          <% } %>
+        </div>
+      </div>
+      <% } %>
+
+      <!-- Episode Info -->
+      <div class="watch-info">
+        <h1 class="watch-title"><%= anime.title %></h1>
+        <p class="watch-ep-title">Season <%= episode.season_number %> · Episode <%= episode.episode_number %><% if (episode.title) { %> · <%= episode.title %><% } %></p>
+        <% if (episode.description) { %><p class="watch-ep-desc"><%= episode.description %></p><% } %>
+        <div class="watch-nav-btns">
+          <% if (prevEp) { %>
+          <a href="/watch/<%= anime.uuid %>/<%= prevEp.id %>" class="btn-ep-nav">← Previous Episode</a>
+          <% } %>
+          <% if (nextEp) { %>
+          <a href="/watch/<%= anime.uuid %>/<%= nextEp.id %>" class="btn-ep-nav primary">Next Episode →</a>
+          <% } %>
+        </div>
+      </div>
+    </div>
+
+    <!-- Episode Sidebar -->
+    <div class="watch-sidebar">
+      <div class="sidebar-header">
+        <h3>Episodes</h3>
+        <a href="/anime/<%= anime.uuid %>" class="sidebar-anime-link">
+          <img src="<%= anime.poster || '/img/no-poster.jpg' %>" alt="" onerror="this.src='/img/no-poster.jpg'">
+          <span><%= anime.title %></span>
+        </a>
+      </div>
+
+      <div class="ep-sidebar-list">
+        <% let currentSeason = null; %>
+        <% for (const ep of allEpisodes) { %>
+          <% if (ep.season_number !== currentSeason) { %>
+            <% currentSeason = ep.season_number; %>
+            <div class="ep-season-divider">Season <%= ep.season_number %></div>
+          <% } %>
+          <a href="/watch/<%= anime.uuid %>/<%= ep.id %>" 
+             class="ep-sidebar-item <%= ep.id === episode.id ? 'current' : '' %>">
+            <div class="ep-sidebar-num">Ep <%= ep.episode_number %></div>
+            <div class="ep-sidebar-info">
+              <span class="ep-sidebar-title"><%= ep.title || 'Episode ' + ep.episode_number %></span>
+            </div>
+            <% if (ep.id === episode.id) { %>
+            <div class="ep-current-dot"></div>
+            <% } %>
+          </a>
+        <% } %>
+      </div>
+    </div>
+  </div>
+</div>
+
+<%- include('../partials/footer') %>
+<script src="/js/main.js"></script>
+<script>
+const ANIME_UUID = '<%= anime.uuid %>';
+const EPISODE_ID = '<%= episode.id %>';
+const SEASON_ID = '<%= episode.season_id %>';
+
+function switchLanguage(btn) {
+  document.querySelectorAll('.lang-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  const url = btn.dataset.url;
+  const isEmbed = btn.dataset.embed === '1';
+  const player = document.getElementById('main-player');
+  if (!player) return;
+  if (isEmbed) {
+    player.src = url;
+  } else {
+    player.src = url;
+    player.load();
+  }
+}
+
+// Save watch progress
+const video = document.getElementById('main-player');
+if (video && video.tagName === 'VIDEO') {
+  const resumeTime = video.dataset.resume;
+  video.addEventListener('loadedmetadata', () => {
+    if (resumeTime && parseInt(resumeTime) > 0) {
+      video.currentTime = parseInt(resumeTime);
+    }
+  });
+
+  let saveInterval;
+  video.addEventListener('play', () => {
+    saveInterval = setInterval(saveProgress, 10000);
+  });
+  video.addEventListener('pause', () => {
+    clearInterval(saveInterval);
+    saveProgress();
+  });
+  video.addEventListener('ended', () => {
+    clearInterval(saveInterval);
+    saveProgress();
+  });
+
+  function saveProgress() {
+    fetch('/api/progress', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        animeId: ANIME_UUID,
+        episodeId: parseInt(EPISODE_ID),
+        seasonId: parseInt(SEASON_ID),
+        watchTime: Math.floor(video.currentTime),
+        duration: Math.floor(video.duration || 0),
+        language: document.querySelector('.lang-btn.active')?.dataset.lang || 'Japanese'
+      })
+    });
+  }
+}
+</script>
+</body>
+</html>

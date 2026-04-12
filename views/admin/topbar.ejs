@@ -1,0 +1,12 @@
+<div class="admin-topbar">
+  <h1 class="admin-page-title"><%= title %></h1>
+  <div class="admin-user-info">
+    <span>Welcome, <%= user ? user.username : 'Admin' %></span>
+  </div>
+</div>
+<% if (messages && messages.success && messages.success.length > 0) { %>
+<div class="admin-flash success"><%= messages.success[0] %></div>
+<% } %>
+<% if (messages && messages.error && messages.error.length > 0) { %>
+<div class="admin-flash error"><%= messages.error[0] %></div>
+<% } %>

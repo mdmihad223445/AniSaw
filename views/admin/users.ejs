@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><%= title %></title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/admin.css">
+</head>
+<body class="admin-body">
+<div class="admin-layout">
+  <%- include('./sidebar') %>
+  <div class="admin-main">
+    <%- include('./topbar', { title: 'Manage Users' }) %>
+    <div class="admin-content">
+
+      <!-- Create User -->
+      <div class="admin-panel">
+        <h3>Create New User</h3>
+        <form action="/admin/users/create" method="POST">
+          <div class="form-grid-3">
+            <div class="form-group">
+              <label>Email <span class="required">*</span></label>
+              <input type="email" name="email" required placeholder="user@email.com">
+            </div>
+            <div class="form-group">
+              <label>Username <span class="required">*</span></label>
+              <input type="text" name="username" required placeholder="username">
+            </div>
+            <div class="form-group">
+              <label>Full Name</label>
+              <input type="text" name="full_name" placeholder="Full Name">
+            </div>
+            <div class="form-group">
+              <label>Password <span class="required">*</span></label>
+              <input type="password" name="password" required placeholder="Password">
+            </div>
+            <div class="form-group" style="display:flex;align-items:center;gap:10px;padding-top:24px">
+              <label class="check-label-admin">
+                <input type="checkbox" name="is_admin"> Make Admin
+              </label>
+            </div>
+            <div style="display:flex;align-items:flex-end">
+              <button type="submit" class="btn-admin-primary">Create User</button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <!-- Users Table -->
+      <div class="admin-panel">
+        <div class="panel-header mb-20">
+          <h3>All Users (<%= users.length %>)</h3>
+          <input type="text" placeholder="Search users..." oninput="filterUsers(this.value)" class="search-admin-inline">
+        </div>
+        <table class="admin-table" id="users-table">
+          <thead>
+            <tr><th>Avatar</th><th>Username</th><th>Email</th><th>Full Name</th><th>Role</th><th>Status</th><th>Joined</th><th>Actions</th></tr>
+          </thead>
+          <tbody>
+            <% for (const u of users) { %>
+            <tr class="user-row" data-search="<%= (u.username + u.email + u.full_name).toLowerCase() %>">
+              <td><img src="<%= u.avatar || '/img/default-avatar.png' %>" class="admin-avatar-sm" onerror="this.src='/img/default-avatar.png'"></td>
+              <td><a href="/profile/<%= u.username %>" target="_blank"><%= u.username %></a></td>
+              <td><%= u.email %></td>
+              <td><%= u.full_name || '—' %></td>
+              <td>
+                <span class="role-badge <%= u.is_admin ? 'admin' : 'user' %>">
+                  <%= u.is_admin ? '👑 Admin' : 'User' %>
+                </span>
+              </td>
+              <td><span class="status-badge <%= u.is_active ? 'active' : 'disabled' %>"><%= u.is_active ? 'Active' : 'Disabled' %></span></td>
+              <td><%= new Date(u.created_at).toLocaleDateString() %></td>
+              <td class="actions-cell">
+                <% if (user && u.id !== user.id) { %>
+                <form action="/admin/users/<%= u.id %>/toggle-admin" method="POST" style="display:inline">
+                  <button class="btn-admin-sm <%= u.is_admin ? 'warning' : '' %>" title="<%= u.is_admin ? 'Remove Admin' : 'Make Admin' %>">
+                    <%= u.is_admin ? '👑 Remove' : '+ Admin' %>
+                  </button>
+                </form>
+                <form action="/admin/users/<%= u.id %>/toggle-active" method="POST" style="display:inline">
+                  <button class="btn-admin-sm <%= u.is_active ? '' : 'warning' %>">
+                    <%= u.is_active ? 'Disable' : 'Enable' %>
+                  </button>
+                </form>
+                <form action="/admin/users/<%= u.id %>/delete" method="POST" onsubmit="return confirm('Delete user <%= u.username %>? This cannot be undone.')" style="display:inline">
+                  <button class="btn-admin-sm danger">Delete</button>
+                </form>
+                <% } else { %>
+                <span class="admin-self-note">You</span>
+                <% } %>
+              </td>
+            </tr>
+            <% } %>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="/js/admin.js"></script>
+<script>
+function filterUsers(q) {
+  document.querySelectorAll('.user-row').forEach(row => {
+    row.style.display = row.dataset.search.includes(q.toLowerCase()) ? '' : 'none';
+  });
+}
+</script>
+</body>
+</html>
