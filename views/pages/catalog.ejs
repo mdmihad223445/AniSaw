@@ -1,145 +1,45 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title><%= title %></title>
-  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/main.css">
-</head>
-<body>
-<%- include('../partials/navbar') %>
-
-<div class="page-catalog">
-  <div class="page-header-bg">
-    <h1 class="page-title-large">Catalog</h1>
-  </div>
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><%= title %></title><link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet"><link rel="stylesheet" href="/css/main.css"></head>
+<body><%- include('../partials/navbar') %>
+<div class="catalog-page">
+  <div class="page-header-bg"><h1 class="page-title-large">Catalog</h1></div>
   <div class="catalog-inner">
     <div class="catalog-layout">
-      <!-- Filters Sidebar -->
       <aside class="catalog-filters">
         <form method="GET" action="/catalog" id="filter-form">
           <div class="filter-section">
-            <div class="filter-header" data-toggle="year-filter">
-              <span>Year</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
-            </div>
-            <div class="filter-body" id="year-filter">
-              <div class="year-tags">
-                <% for (const y of years.slice(0,6)) { %>
-                <label class="year-tag <% if (filters.year == y) { %>active<% } %>">
-                  <input type="radio" name="year" value="<%= y %>" <%= filters.year == y ? 'checked' : '' %> onchange="document.getElementById('filter-form').submit()">
-                  <%= y %>
-                </label>
-                <% } %>
-              </div>
-            </div>
+            <div class="filter-header" data-toggle="year-filter"><span>Year</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg></div>
+            <div class="filter-body" id="year-filter"><div class="year-tags"><% for(const y of years.slice(0,8)){%><label class="year-tag <%= filters.year==y?'active':'' %>"><input type="radio" name="year" value="<%= y %>" <%= filters.year==y?'checked':'' %> onchange="document.getElementById('filter-form').submit()"><%= y %></label><%}%></div></div>
           </div>
-
           <div class="filter-section">
-            <div class="filter-header" data-toggle="season-filter">
-              <span>Season</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
-            </div>
-            <div class="filter-body" id="season-filter">
-              <% ['Winter','Spring','Summer','Fall'].forEach(s => { %>
-              <label class="filter-check">
-                <input type="checkbox" name="season" value="<%= s %>" <%= filters.season === s ? 'checked' : '' %> onchange="document.getElementById('filter-form').submit()">
-                <span class="checkmark"></span> <%= s %>
-              </label>
-              <% }) %>
-            </div>
+            <div class="filter-header" data-toggle="season-filter"><span>Season</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg></div>
+            <div class="filter-body" id="season-filter"><% ['Winter','Spring','Summer','Fall'].forEach(s=>{%><label class="filter-check"><input type="checkbox" name="season" value="<%= s %>" <%=filters.season===s?'checked':''%> onchange="document.getElementById('filter-form').submit()"><span></span> <%= s %></label><%})%></div>
           </div>
-
           <div class="filter-section">
-            <div class="filter-header" data-toggle="genre-filter">
-              <span>Genres</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
-            </div>
-            <div class="filter-body" id="genre-filter">
-              <% ['Fantasy','Drama','Comedy','Action','Adventure','Sports','Romance','Horror','Sci-Fi'].forEach(g => { %>
-              <label class="filter-check">
-                <input type="checkbox" name="genre" value="<%= g %>" <%= filters.genre === g ? 'checked' : '' %> onchange="document.getElementById('filter-form').submit()">
-                <span class="checkmark"></span> <%= g %>
-              </label>
-              <% }) %>
-            </div>
+            <div class="filter-header" data-toggle="genre-filter"><span>Genres</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg></div>
+            <div class="filter-body" id="genre-filter"><% ['Action','Adventure','Comedy','Drama','Fantasy','Horror','Romance','Sci-Fi','Sports','Isekai'].forEach(g=>{%><label class="filter-check"><input type="checkbox" name="genre" value="<%= g %>" <%=filters.genre===g?'checked':''%> onchange="document.getElementById('filter-form').submit()"><span></span> <%= g %></label><%})%></div>
           </div>
-
           <div class="filter-section">
-            <div class="filter-header collapsed" data-toggle="format-filter">
-              <span>Format</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
-            </div>
-            <div class="filter-body collapsed" id="format-filter">
-              <% ['TV','Movie','OVA','ONA','Special'].forEach(f => { %>
-              <label class="filter-check">
-                <input type="checkbox" name="format" value="<%= f %>" <%= filters.format === f ? 'checked' : '' %> onchange="document.getElementById('filter-form').submit()">
-                <span class="checkmark"></span> <%= f %>
-              </label>
-              <% }) %>
-            </div>
+            <div class="filter-header collapsed" data-toggle="format-filter"><span>Format</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg></div>
+            <div class="filter-body collapsed" id="format-filter"><% ['TV','Movie','OVA','ONA','Special'].forEach(f=>{%><label class="filter-check"><input type="checkbox" name="format" value="<%= f %>" <%=filters.format===f?'checked':''%> onchange="document.getElementById('filter-form').submit()"><span></span> <%= f %></label><%})%></div>
           </div>
-
           <div class="filter-section">
-            <div class="filter-header collapsed" data-toggle="status-filter">
-              <span>Airing Status</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
-            </div>
-            <div class="filter-body collapsed" id="status-filter">
-              <% ['Ongoing','Finished','Upcoming'].forEach(s => { %>
-              <label class="filter-check">
-                <input type="checkbox" name="status" value="<%= s %>" <%= filters.status === s ? 'checked' : '' %> onchange="document.getElementById('filter-form').submit()">
-                <span class="checkmark"></span> <%= s %>
-              </label>
-              <% }) %>
-            </div>
+            <div class="filter-header collapsed" data-toggle="status-filter"><span>Airing Status</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg></div>
+            <div class="filter-body collapsed" id="status-filter"><% ['Ongoing','Finished','Upcoming'].forEach(s=>{%><label class="filter-check"><input type="checkbox" name="status" value="<%= s %>" <%=filters.status===s?'checked':''%> onchange="document.getElementById('filter-form').submit()"><span></span> <%= s %></label><%})%></div>
           </div>
         </form>
       </aside>
-
-      <!-- Anime Grid -->
-      <div class="catalog-main">
+      <div>
         <div class="catalog-header">
-          <h2>Catalog</h2>
-          <div class="sort-wrap">
-            <span>Sort By</span>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
-            <select onchange="window.location.href=this.value">
-              <% ['title','year','rating','newest'].forEach(s => { %>
-              <option value="/catalog?sort=<%= s %><% if (filters.year) { %>&year=<%= filters.year %><% } %>" <%= filters.sort === s ? 'selected' : '' %>><%= s.charAt(0).toUpperCase() + s.slice(1) %></option>
-              <% }) %>
-            </select>
-          </div>
+          <h2>Catalog <span style="font-size:14px;color:var(--text3);font-weight:400">(<%= total %> titles)</span></h2>
+          <div class="sort-wrap"><span>Sort By</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg><select onchange="window.location.href=this.value"><% ['newest','title','year','rating','popular'].forEach(s=>{%><option value="/catalog?sort=<%= s %><% if(filters.year){%>&year=<%= filters.year %><%}%>" <%=filters.sort===s?'selected':''%>><%=s.charAt(0).toUpperCase()+s.slice(1)%></option><%})%></select></div>
         </div>
-
         <div class="catalog-grid">
-          <% if (anime.length === 0) { %>
-          <div class="no-results">No anime found. Try different filters.</div>
-          <% } %>
-          <% for (const a of anime) { %>
-          <a href="/anime/<%= a.uuid %>" class="anime-card">
-            <div class="anime-card-img">
-              <img src="<%= a.poster || '/img/no-poster.jpg' %>" alt="<%= a.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'">
-            </div>
-            <div class="anime-card-info">
-              <span class="anime-card-title"><%= a.title %></span>
-              <span class="anime-card-meta"><%= a.year %>, <%= JSON.parse(a.genres || '[]')[0] || 'Anime' %></span>
-            </div>
-          </a>
-          <% } %>
+          <% if(!anime.length){%><div class="no-results">No anime found. Try different filters.</div><%}%>
+          <% for(const a of anime){%><a href="/anime/<%= a.uuid %>" class="anime-card"><div class="anime-card-img"><img src="<%= a.poster||'/img/no-poster.jpg' %>" alt="<%= a.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'"></div><div class="anime-card-info"><span class="anime-card-title"><%= a.title %></span><span class="anime-card-meta"><%= a.year %>, <%=(()=>{try{return JSON.parse(a.genres||'[]')[0];}catch(e){return 'Anime';}})()%></span></div></a><%}%>
         </div>
-
-        <% if (total > limit) { %>
-        <div class="show-more-wrap">
-          <a href="/catalog?page=<%= page + 1 %><% if (filters.year) { %>&year=<%= filters.year %><% } %>" class="btn-show-more">Show More</a>
-        </div>
-        <% } %>
+        <% if(total>limit){%><div class="show-more-wrap"><a href="/catalog?page=<%= page+1 %><% if(filters.year){%>&year=<%= filters.year %><%}%>&sort=<%= filters.sort||'newest' %>" class="btn-show-more">Show More</a></div><%}%>
       </div>
     </div>
   </div>
 </div>
-
-<%- include('../partials/footer') %>
-<script src="/js/main.js"></script>
-</body>
-</html>
+<%- include('../partials/footer') %><script src="/js/main.js"></script></body></html>

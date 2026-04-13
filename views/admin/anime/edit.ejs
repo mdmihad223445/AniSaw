@@ -1,118 +1,68 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title><%= title %></title>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/admin.css">
-</head>
-<body class="admin-body">
-<div class="admin-layout">
-  <%- include('../sidebar') %>
-  <div class="admin-main">
-    <%- include('../topbar', { title: 'Edit: ' + anime.title }) %>
-    <div class="admin-content">
-      <div class="admin-panel">
-        <form action="/admin/anime/<%= anime.id %>/edit" method="POST" enctype="multipart/form-data">
-          <input type="hidden" name="existing_poster" value="<%= anime.poster %>">
-          <input type="hidden" name="existing_banner" value="<%= anime.banner %>">
-          <div class="form-grid-2">
-            <div class="form-group">
-              <label>Title <span class="required">*</span></label>
-              <input type="text" name="title" value="<%= anime.title %>" required>
-            </div>
-            <div class="form-group">
-              <label>English Title</label>
-              <input type="text" name="title_english" value="<%= anime.title_english || '' %>">
-            </div>
-            <div class="form-group">
-              <label>Japanese Title</label>
-              <input type="text" name="title_japanese" value="<%= anime.title_japanese || '' %>">
-            </div>
-            <div class="form-group">
-              <label>Studio</label>
-              <input type="text" name="studio" value="<%= anime.studio || '' %>">
-            </div>
-            <div class="form-group">
-              <label>Year</label>
-              <input type="number" name="year" value="<%= anime.year || '' %>">
-            </div>
-            <div class="form-group">
-              <label>Season</label>
-              <select name="season">
-                <option value="">— Select —</option>
-                <% ['Winter','Spring','Summer','Fall'].forEach(s => { %>
-                <option value="<%= s %>" <%= anime.season === s ? 'selected' : '' %>><%= s %></option>
-                <% }) %>
-              </select>
-            </div>
-            <div class="form-group">
-              <label>Format</label>
-              <select name="format">
-                <% ['TV','Movie','OVA','ONA','Special'].forEach(f => { %>
-                <option <%= anime.format === f ? 'selected' : '' %>><%= f %></option>
-                <% }) %>
-              </select>
-            </div>
-            <div class="form-group">
-              <label>Status</label>
-              <select name="status">
-                <% ['Ongoing','Finished','Upcoming'].forEach(s => { %>
-                <option <%= anime.status === s ? 'selected' : '' %>><%= s %></option>
-                <% }) %>
-              </select>
-            </div>
-          </div>
-          <div class="form-group">
-            <label>Synopsis</label>
-            <textarea name="synopsis" rows="4"><%= anime.synopsis || '' %></textarea>
-          </div>
-          <div class="form-group">
-            <label>Trailer URL</label>
-            <input type="url" name="trailer_url" value="<%= anime.trailer_url || '' %>">
-          </div>
-          <div class="form-grid-2">
-            <div class="form-group">
-              <label>Genres</label>
-              <select name="genres" multiple size="6" class="multi-select">
-                <% ['Action','Adventure','Comedy','Drama','Fantasy','Horror','Romance','Sci-Fi','Slice of Life','Sports','Supernatural','Thriller','Mystery','Psychological'].forEach(g => { %>
-                <option value="<%= g %>" <%= anime.genres.includes(g) ? 'selected' : '' %>><%= g %></option>
-                <% }) %>
-              </select>
-            </div>
-            <div class="form-group">
-              <label>Search Tags <span class="hint">(comma separated)</span></label>
-              <textarea name="tags" rows="6"><%= Array.isArray(anime.tags) ? anime.tags.join(', ') : '' %></textarea>
-            </div>
-          </div>
-          <div class="form-grid-2">
-            <div class="form-group">
-              <label>Poster Image <% if (anime.poster) { %><a href="<%= anime.poster %>" target="_blank">(current)</a><% } %></label>
-              <input type="file" name="poster" accept="image/*">
-            </div>
-            <div class="form-group">
-              <label>Banner Image <% if (anime.banner) { %><a href="<%= anime.banner %>" target="_blank">(current)</a><% } %></label>
-              <input type="file" name="banner" accept="image/*">
-            </div>
-          </div>
-          <div class="form-grid-2">
-            <label class="check-label-admin">
-              <input type="checkbox" name="is_featured" <%= anime.is_featured ? 'checked' : '' %>> Featured
-            </label>
-            <label class="check-label-admin">
-              <input type="checkbox" name="is_trending" <%= anime.is_trending ? 'checked' : '' %>> Trending
-            </label>
-          </div>
-          <div class="form-actions">
-            <a href="/admin/anime" class="btn-admin-secondary">Cancel</a>
-            <a href="/admin/anime/<%= anime.id %>/seasons" class="btn-admin-secondary">Manage Seasons</a>
-            <button type="submit" class="btn-admin-primary">Save Changes</button>
-          </div>
-        </form>
-      </div>
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><%= title %></title><link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Cinzel:wght@400;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="/css/admin.css"></head>
+<body class="admin-body"><div class="admin-layout"><%- include('../sidebar') %><div class="admin-main"><%- include('../topbar',{pageTitle:'Edit: '+anime.title}) %><div class="admin-content">
+<div class="breadcrumb"><a href="/admin/anime">Anime</a><span class="breadcrumb-sep">›</span>Edit</div>
+<div class="admin-panel">
+<form action="/admin/anime/<%= anime.id %>/edit" method="POST" enctype="multipart/form-data">
+  <input type="hidden" name="existing_poster" value="<%= anime.poster||'' %>">
+  <input type="hidden" name="existing_banner" value="<%= anime.banner||'' %>">
+  <div class="form-section"><div class="form-section-title">Basic Info</div>
+  <div class="form-grid form-grid-2">
+    <div class="form-group"><label class="form-label">Title <span class="req">*</span></label><input class="form-input" name="title" value="<%= anime.title %>" required></div>
+    <div class="form-group"><label class="form-label">English Title</label><input class="form-input" name="title_english" value="<%= anime.title_english||'' %>"></div>
+    <div class="form-group"><label class="form-label">Japanese Title</label><input class="form-input" name="title_japanese" value="<%= anime.title_japanese||'' %>"></div>
+    <div class="form-group"><label class="form-label">Studio</label><input class="form-input" name="studio" value="<%= anime.studio||'' %>"></div>
+    <div class="form-group"><label class="form-label">Year</label><input class="form-input" type="number" name="year" value="<%= anime.year||'' %>"></div>
+    <div class="form-group"><label class="form-label">Season</label><select class="form-select" name="season"><option value="">—</option><% ['Winter','Spring','Summer','Fall'].forEach(s=>{%><option value="<%= s %>" <%=anime.season===s?'selected':''%>><%= s %></option><%})%></select></div>
+    <div class="form-group"><label class="form-label">Format</label><select class="form-select" name="format"><% ['TV','Movie','OVA','ONA','Special'].forEach(f=>{%><option <%=anime.format===f?'selected':''%>><%= f %></option><%})%></select></div>
+    <div class="form-group"><label class="form-label">Status</label><select class="form-select" name="status"><% ['Ongoing','Finished','Upcoming'].forEach(s=>{%><option <%=anime.status===s?'selected':''%>><%= s %></option><%})%></select></div>
+    <div class="form-group"><label class="form-label">MAL ID</label><input class="form-input" name="mal_id" value="<%= anime.mal_id||'' %>"></div>
+    <div class="form-group"><label class="form-label">Trailer URL</label><input class="form-input" name="trailer_url" value="<%= anime.trailer_url||'' %>"></div>
+  </div>
+  <div class="form-group"><label class="form-label">Synopsis</label><textarea class="form-textarea" name="synopsis" rows="4"><%= anime.synopsis||'' %></textarea></div>
+  </div>
+
+  <div class="form-section"><div class="form-section-title">Images</div>
+  <div class="form-grid form-grid-2">
+    <div class="form-group"><label class="form-label">Poster <% if(anime.poster){%><a href="<%= anime.poster %>" target="_blank" style="color:var(--accent);font-size:11px">(current)</a><%}%></label>
+      <% if(anime.poster){ %><img src="<%= anime.poster %>" style="height:80px;border-radius:8px;margin-bottom:8px;object-fit:cover" onerror="this.style.display='none'"><% } %>
+      <input type="file" name="poster" accept="image/*" class="form-file">
+    </div>
+    <div class="form-group"><label class="form-label">Banner <% if(anime.banner){%><a href="<%= anime.banner %>" target="_blank" style="color:var(--accent);font-size:11px">(current)</a><%}%></label>
+      <% if(anime.banner){ %><img src="<%= anime.banner %>" style="height:50px;width:100%;border-radius:8px;margin-bottom:8px;object-fit:cover" onerror="this.style.display='none'"><% } %>
+      <input type="file" name="banner" accept="image/*" class="form-file">
     </div>
   </div>
+  </div>
+
+  <div class="form-section"><div class="form-section-title">Hero Media</div>
+  <p style="font-size:12px;color:var(--text2);margin-bottom:12px">Set custom background for this anime's hero banner (overrides poster/banner).</p>
+  <div class="form-grid form-grid-2">
+    <div class="form-group"><label class="form-label">Hero Type</label><select class="form-select" name="hero_media_type"><option value="image" <%=anime.hero_media_type==='image'?'selected':''%>>Image/GIF</option><option value="video" <%=anime.hero_media_type==='video'?'selected':''%>>Video</option><option value="youtube" <%=anime.hero_media_type==='youtube'?'selected':''%>>YouTube</option></select></div>
+    <div class="form-group"><label class="form-label">Hero Media URL</label><input class="form-input" name="hero_media_url" value="<%= anime.hero_media||'' %>" placeholder="URL or leave blank to use banner/poster"></div>
+  </div>
+  <div class="form-group"><label class="form-label">Or Upload Hero File</label><input type="file" name="hero_file" accept="image/*,video/*,.gif" class="form-file"></div>
+  </div>
+
+  <div class="form-section"><div class="form-section-title">Genres & Tags</div>
+  <div class="form-grid form-grid-2">
+    <div class="form-group"><label class="form-label">Genres</label><select class="form-select multi-select" name="genres" multiple size="8"><% ['Action','Adventure','Comedy','Drama','Fantasy','Horror','Romance','Sci-Fi','Slice of Life','Sports','Supernatural','Thriller','Mystery','Psychological','Mecha','Historical','Music','Isekai'].forEach(g=>{%><option <%=anime.genres.includes(g)?'selected':''%>><%= g %></option><%})%></select></div>
+    <div class="form-group"><label class="form-label">Search Tags <span class="hint">comma separated</span></label><textarea class="form-textarea" name="tags" rows="8"><%= Array.isArray(anime.tags)?anime.tags.join(', '):'' %></textarea></div>
+  </div>
+  </div>
+
+  <div class="form-section"><div class="form-section-title">Visibility</div>
+  <div class="form-grid form-grid-2">
+    <label class="form-check"><input type="checkbox" name="is_featured" <%=anime.is_featured?'checked':''%>> Featured (hero banner)</label>
+    <label class="form-check"><input type="checkbox" name="is_trending" <%=anime.is_trending?'checked':''%>> Trending</label>
+  </div></div>
+
+  <div class="form-actions">
+    <a href="/admin/anime" class="btn btn-secondary">Cancel</a>
+    <a href="/admin/anime/<%= anime.id %>/seasons" class="btn btn-secondary">Manage Seasons/Episodes</a>
+    <button type="submit" class="btn btn-primary">Save Changes</button>
+  </div>
+</form>
 </div>
+</div></div></div>
 <script src="/js/admin.js"></script>
-</body>
-</html>
+</body></html>

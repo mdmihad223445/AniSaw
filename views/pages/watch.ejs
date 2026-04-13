@@ -1,105 +1,236 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title><%= title %></title>
-  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/main.css">
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title><%= title %></title>
+<meta property="og:title" content="<%= anime.title %> - <%= siteName %>">
+<meta property="og:image" content="<%= episode.thumbnail||anime.poster||'' %>">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/main.css">
+<link rel="stylesheet" href="/css/player.css">
 </head>
-<body class="watch-page-body">
+<body class="watch-body">
 <%- include('../partials/navbar') %>
 
 <div class="watch-page">
   <div class="watch-layout">
-    <!-- Player -->
+    <!-- PLAYER AREA -->
     <div class="watch-main">
-      <div class="video-player-wrap">
-        <% const defaultSource = sources[0]; %>
-        <% if (defaultSource) { %>
-          <% if (defaultSource.is_embed) { %>
-          <iframe id="main-player" src="<%= defaultSource.video_url %>" allowfullscreen frameborder="0" class="video-frame"></iframe>
-          <% } else { %>
-          <video id="main-player" controls class="video-player" 
-            data-anime-uuid="<%= anime.uuid %>"
-            data-episode-id="<%= episode.id %>"
-            data-season-id="<%= episode.season_id %>"
-            <% if (watchData) { %> data-resume="<%= watchData.current_time %>"<% } %>>
-            <source src="<%= defaultSource.video_url %>" type="video/mp4">
-            Your browser does not support video.
-          </video>
-          <% } %>
+      <div class="player-container" id="player-container">
+        <%
+        const defaultSrc = sources[0];
+        const isYoutube = defaultSrc && (defaultSrc.video_url.includes('youtube.com')||defaultSrc.video_url.includes('youtu.be'));
+        const isBilibili = defaultSrc && defaultSrc.video_url.includes('bilibili');
+        const isEmbed = defaultSrc && (defaultSrc.is_embed || isYoutube || isBilibili);
+        %>
+
+        <% if (!sources.length) { %>
+        <div class="player-placeholder">
+          <div class="player-placeholder-inner">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <p>No video source available</p>
+            <span>Admin can add video sources in the admin panel</span>
+          </div>
+        </div>
+        <% } else if (isEmbed) { %>
+        <!-- EMBED PLAYER (YouTube/Bilibili/iframe) -->
+        <div class="embed-player-wrap">
+          <iframe id="embed-player"
+            src="<%= defaultSrc.video_url %>"
+            allowfullscreen
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            frameborder="0"
+            class="embed-frame">
+          </iframe>
+          <div class="embed-notice">
+            <% if (isYoutube) { %>
+            📺 Playing on YouTube — <a href="<%= defaultSrc.video_url %>" target="_blank">Open on YouTube</a> for better fullscreen
+            <% } else if (isBilibili) { %>
+            📺 Playing on Bilibili — <a href="<%= defaultSrc.video_url %>" target="_blank">Open on Bilibili</a>
+            <% } %>
+          </div>
+        </div>
         <% } else { %>
-        <div class="no-video-placeholder">
-          <div class="no-video-inner">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-            <p>No video source available for this episode.</p>
-            <p class="no-video-sub">Admin can add video sources in the admin panel.</p>
+        <!-- CUSTOM VIDEO PLAYER -->
+        <div class="custom-player" id="custom-player"
+          data-anime-uuid="<%= anime.uuid %>"
+          data-episode-id="<%= episode.id %>"
+          data-season-id="<%= episode.season_id %>"
+          data-resume="<%= resumeTime %>">
+
+          <video id="main-video" preload="metadata" playsinline>
+            <source src="<%= defaultSrc.video_url %>" type="video/mp4">
+          </video>
+
+          <!-- Loading overlay -->
+          <div class="player-loading" id="player-loading">
+            <div class="player-spinner"></div>
+          </div>
+
+          <!-- Skip feedback overlays -->
+          <div class="skip-overlay left" id="skip-left"><span>⏪ 10s</span></div>
+          <div class="skip-overlay right" id="skip-right"><span>⏩ 10s</span></div>
+
+          <!-- Mobile lock overlay -->
+          <div class="lock-overlay" id="lock-overlay" style="display:none">
+            <div class="lock-unlock-btn" onclick="unlockPlayer()">🔓 Tap to Unlock</div>
+          </div>
+
+          <!-- Controls -->
+          <div class="player-controls" id="player-controls">
+            <div class="progress-bar-wrap">
+              <div class="progress-bg" id="progress-bg">
+                <div class="progress-buffered" id="progress-buffered"></div>
+                <div class="progress-fill" id="progress-fill"></div>
+                <div class="progress-thumb" id="progress-thumb"></div>
+              </div>
+              <span class="time-display" id="time-current">0:00</span>
+              <span class="time-sep">/</span>
+              <span class="time-display" id="time-total">0:00</span>
+            </div>
+
+            <div class="controls-row">
+              <div class="controls-left">
+                <button class="ctrl-btn" id="play-btn" onclick="togglePlay()" title="Play/Pause (Space)">
+                  <svg id="play-icon" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                  <svg id="pause-icon" viewBox="0 0 24 24" fill="currentColor" style="display:none"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                </button>
+                <% if(prevEp){ %><a href="/watch/<%= anime.uuid %>/<%= prevEp.id %>" class="ctrl-btn" title="Previous">⏮</a><% } %>
+                <% if(nextEp){ %><a href="/watch/<%= anime.uuid %>/<%= nextEp.id %>" class="ctrl-btn" title="Next">⏭</a><% } %>
+                <div class="volume-wrap">
+                  <button class="ctrl-btn" id="mute-btn" onclick="toggleMute()" title="Mute (M)">🔊</button>
+                  <input type="range" class="volume-slider" id="volume-slider" min="0" max="1" step="0.05" value="1" oninput="setVolume(this.value)">
+                </div>
+              </div>
+              <div class="controls-center">
+                <% if(allSeasons.length > 1){ %>
+                <select class="ctrl-select" onchange="switchSeason(this.value)" title="Switch Season">
+                  <% for(const s of allSeasons){ %>
+                  <option value="<%= s.id %>" <%= s.season_number===episode.season_number?'selected':'' %>>Season <%= s.season_number %><% if(s.title){%>: <%=s.title%><% } %></option>
+                  <% } %>
+                </select>
+                <% } %>
+              </div>
+              <div class="controls-right">
+                <div class="auto-next-wrap">
+                  <span class="ctrl-label">Auto-Next</span>
+                  <label class="ctrl-toggle"><input type="checkbox" id="auto-next-toggle" checked><span></span></label>
+                </div>
+                <select class="ctrl-select" id="quality-sel" onchange="switchQuality(this.value)" title="Quality">
+                  <option value="">1080p</option>
+                  <option value="">720p</option>
+                </select>
+                <button class="ctrl-btn" id="pip-btn" onclick="togglePiP()" title="Picture in Picture">⧉</button>
+                <button class="ctrl-btn mobile-only" id="lock-btn" onclick="lockPlayer()" title="Lock screen">🔒</button>
+                <button class="ctrl-btn" id="fs-btn" onclick="toggleFullscreen()" title="Fullscreen (F)">⛶</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Auto-next countdown -->
+          <div class="autonext-toast" id="autonext-toast" style="display:none">
+            <div>Next episode in <strong id="autonext-count">5</strong>s</div>
+            <button onclick="cancelAutoNext()">Cancel</button>
+            <% if(nextEp){ %><a href="/watch/<%= anime.uuid %>/<%= nextEp.id %>" id="autonext-link">Play Now →</a><% } %>
           </div>
         </div>
         <% } %>
       </div>
 
-      <!-- Language Selector -->
-      <% if (sources.length > 0) { %>
-      <div class="lang-selector-bar">
-        <span class="lang-label">Language:</span>
+      <!-- Language selector -->
+      <% if (sources.length > 1) { %>
+      <div class="lang-bar">
+        <span class="lang-label">Audio:</span>
         <div class="lang-btns">
-          <% for (const src of sources) { %>
-          <button class="lang-btn <%= src === sources[0] ? 'active' : '' %>"
-            data-url="<%= src.video_url %>"
-            data-embed="<%= src.is_embed %>"
-            data-lang="<%= src.language %>"
-            onclick="switchLanguage(this)">
-            <%= src.language %>
-          </button>
+          <% for(const src of sources){ %>
+          <button class="lang-btn <%= src===sources[0]?'active':'' %>"
+            data-url="<%= src.video_url %>" data-embed="<%= src.is_embed||0 %>"
+            data-lang="<%= src.language %>" data-type="<%= src.source_type||'direct' %>"
+            onclick="switchLanguage(this)"><%= src.language %></button>
           <% } %>
         </div>
       </div>
       <% } %>
 
-      <!-- Episode Info -->
+      <!-- Episode info -->
       <div class="watch-info">
-        <h1 class="watch-title"><%= anime.title %></h1>
-        <p class="watch-ep-title">Season <%= episode.season_number %> · Episode <%= episode.episode_number %><% if (episode.title) { %> · <%= episode.title %><% } %></p>
-        <% if (episode.description) { %><p class="watch-ep-desc"><%= episode.description %></p><% } %>
-        <div class="watch-nav-btns">
-          <% if (prevEp) { %>
-          <a href="/watch/<%= anime.uuid %>/<%= prevEp.id %>" class="btn-ep-nav">← Previous Episode</a>
+        <div class="watch-info-top">
+          <div>
+            <h1 class="watch-title"><%= anime.title %></h1>
+            <p class="watch-ep-meta">Season <%= episode.season_number %> · Episode <%= episode.episode_number %><% if(episode.title){ %> · <%= episode.title %><% } %></p>
+          </div>
+          <% if(user){ %>
+          <div class="watch-actions">
+            <form action="/api/list" method="POST">
+              <input type="hidden" name="animeUuid" value="<%= anime.uuid %>">
+              <input type="hidden" name="status" value="watching">
+              <button type="submit" class="btn-watch-action">📋 Add to List</button>
+            </form>
+          </div>
           <% } %>
-          <% if (nextEp) { %>
-          <a href="/watch/<%= anime.uuid %>/<%= nextEp.id %>" class="btn-ep-nav primary">Next Episode →</a>
+        </div>
+        <% if(episode.description){ %><p class="watch-ep-desc"><%= episode.description %></p><% } %>
+        <div class="watch-nav">
+          <% if(prevEp){ %><a href="/watch/<%= anime.uuid %>/<%= prevEp.id %>" class="btn-ep-nav">← Prev</a><% } %>
+          <% if(nextEp){ %><a href="/watch/<%= anime.uuid %>/<%= nextEp.id %>" class="btn-ep-nav next">Next Episode →</a><% } %>
+        </div>
+      </div>
+
+      <!-- Comments -->
+      <div class="comments-section">
+        <h3 class="comments-title">Comments</h3>
+        <% if(user){ %>
+        <form class="comment-form" id="comment-form" onsubmit="postComment(event)">
+          <img src="<%= user.avatar||'https://www.gravatar.com/avatar/x?d=identicon&s=40' %>" class="comment-avatar" onerror="this.src='https://www.gravatar.com/avatar/x?d=identicon&s=40'">
+          <div class="comment-input-wrap">
+            <input type="text" id="comment-input" placeholder="Add a comment..." class="comment-input">
+            <button type="submit" class="btn-comment-send">Post</button>
+          </div>
+        </form>
+        <% } %>
+        <div class="comments-list" id="comments-list">
+          <% if(!comments||!comments.length){ %><p class="no-comments">No comments yet. Be first!</p><% } %>
+          <% for(const c of (comments||[])){ %>
+          <div class="comment-item">
+            <img src="<%= c.avatar||'https://www.gravatar.com/avatar/x?d=identicon&s=40' %>" class="comment-avatar" onerror="this.src='https://www.gravatar.com/avatar/x?d=identicon&s=40'">
+            <div class="comment-body">
+              <div class="comment-header">
+                <span class="comment-user"><%= c.username %></span>
+                <% if(c.timestamp_sec){ %><span class="comment-ts" onclick="seekTo(<%= c.timestamp_sec %>)" title="Jump to this moment"><%= formatTime(c.timestamp_sec) %></span><% } %>
+                <span class="comment-time"><%= timeAgo(c.created_at) %></span>
+              </div>
+              <p class="comment-text"><%= c.content %></p>
+            </div>
+          </div>
           <% } %>
         </div>
       </div>
     </div>
 
-    <!-- Episode Sidebar -->
+    <!-- SIDEBAR -->
     <div class="watch-sidebar">
-      <div class="sidebar-header">
-        <h3>Episodes</h3>
-        <a href="/anime/<%= anime.uuid %>" class="sidebar-anime-link">
-          <img src="<%= anime.poster || '/img/no-poster.jpg' %>" alt="" onerror="this.src='/img/no-poster.jpg'">
-          <span><%= anime.title %></span>
+      <div class="sidebar-anime-header">
+        <a href="/anime/<%= anime.uuid %>">
+          <img src="<%= anime.poster||'/img/no-poster.jpg' %>" alt="" onerror="this.src='/img/no-poster.jpg'">
+          <div>
+            <span class="sidebar-anime-title"><%= anime.title %></span>
+            <span class="sidebar-anime-meta"><%= anime.genres[0]||'' %></span>
+          </div>
         </a>
       </div>
-
-      <div class="ep-sidebar-list">
-        <% let currentSeason = null; %>
-        <% for (const ep of allEpisodes) { %>
-          <% if (ep.season_number !== currentSeason) { %>
-            <% currentSeason = ep.season_number; %>
-            <div class="ep-season-divider">Season <%= ep.season_number %></div>
-          <% } %>
-          <a href="/watch/<%= anime.uuid %>/<%= ep.id %>" 
-             class="ep-sidebar-item <%= ep.id === episode.id ? 'current' : '' %>">
-            <div class="ep-sidebar-num">Ep <%= ep.episode_number %></div>
-            <div class="ep-sidebar-info">
-              <span class="ep-sidebar-title"><%= ep.title || 'Episode ' + ep.episode_number %></span>
-            </div>
-            <% if (ep.id === episode.id) { %>
-            <div class="ep-current-dot"></div>
-            <% } %>
-          </a>
+      <div class="sidebar-ep-list" id="sidebar-ep-list">
+        <% let curSeason = null; %>
+        <% for(const ep of allEpisodes){ %>
+        <% if(ep.season_number !== curSeason){ curSeason = ep.season_number; %>
+        <div class="sidebar-season-label">Season <%= ep.season_number %></div>
+        <% } %>
+        <a href="/watch/<%= anime.uuid %>/<%= ep.id %>"
+          class="sidebar-ep-item <%= ep.id===episode.id?'active':'' %>"
+          id="ep-item-<%= ep.id %>">
+          <span class="sidebar-ep-num"><%= ep.episode_number %></span>
+          <span class="sidebar-ep-title"><%= ep.title||'Episode '+ep.episode_number %></span>
+          <% if(ep.id===episode.id){ %><span class="sidebar-ep-dot"></span><% } %>
+        </a>
         <% } %>
       </div>
     </div>
@@ -108,64 +239,68 @@
 
 <%- include('../partials/footer') %>
 <script src="/js/main.js"></script>
+<script src="/js/player.js"></script>
 <script>
 const ANIME_UUID = '<%= anime.uuid %>';
-const EPISODE_ID = '<%= episode.id %>';
-const SEASON_ID = '<%= episode.season_id %>';
+const EPISODE_ID = <%= episode.id %>;
+const SEASON_ID = <%= episode.season_id %>;
+const RESUME_TIME = <%= resumeTime||0 %>;
+const NEXT_EP_URL = '<% if(nextEp){ %>/watch/<%= anime.uuid %>/<%= nextEp.id %><% } %>';
+const CURRENT_LANG = '<%= sources[0]?.language||"Japanese" %>';
+const IS_EMBED = <%= sources[0]&&(sources[0].is_embed||sources[0].source_type==='youtube'||sources[0].source_type==='bilibili')?1:0 %>;
 
+// Season switcher
+function switchSeason(seasonId) {
+  fetch('/api/season-first-ep/' + seasonId)
+    .then(r=>r.json())
+    .then(d=>{ if(d.episodeId) window.location.href='/watch/<%= anime.uuid %>/'+d.episodeId; });
+}
+function formatTime(s){ const m=Math.floor(s/60),sec=s%60; return m+':'+(sec<10?'0':'')+sec; }
+function timeAgo(dateStr) {
+  const diff = Date.now() - new Date(dateStr).getTime();
+  const mins = Math.floor(diff/60000);
+  if(mins<1) return 'just now';
+  if(mins<60) return mins+'m ago';
+  const hrs = Math.floor(mins/60);
+  if(hrs<24) return hrs+'h ago';
+  return Math.floor(hrs/24)+'d ago';
+}
+function seekTo(sec) {
+  const v = document.getElementById('main-video');
+  if(v) { v.currentTime=sec; v.play(); }
+}
+
+// Switch language
 function switchLanguage(btn) {
-  document.querySelectorAll('.lang-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.lang-btn').forEach(b=>b.classList.remove('active'));
   btn.classList.add('active');
-  const url = btn.dataset.url;
-  const isEmbed = btn.dataset.embed === '1';
-  const player = document.getElementById('main-player');
-  if (!player) return;
-  if (isEmbed) {
-    player.src = url;
+  const url=btn.dataset.url, isEmbed=btn.dataset.embed==='1';
+  const type=btn.dataset.type||'direct';
+  const isYT=url.includes('youtube')||url.includes('youtu.be');
+  const isBB=url.includes('bilibili');
+  if(isEmbed||isYT||isBB){
+    document.getElementById('player-container').innerHTML=`<div class="embed-player-wrap"><iframe src="${url}" allowfullscreen allow="autoplay" frameborder="0" class="embed-frame"></iframe></div>`;
   } else {
-    player.src = url;
-    player.load();
+    const v=document.getElementById('main-video');
+    if(v){const t=v.currentTime;v.src=url;v.load();v.currentTime=t;v.play();}
   }
 }
 
-// Save watch progress
-const video = document.getElementById('main-player');
-if (video && video.tagName === 'VIDEO') {
-  const resumeTime = video.dataset.resume;
-  video.addEventListener('loadedmetadata', () => {
-    if (resumeTime && parseInt(resumeTime) > 0) {
-      video.currentTime = parseInt(resumeTime);
-    }
-  });
-
-  let saveInterval;
-  video.addEventListener('play', () => {
-    saveInterval = setInterval(saveProgress, 10000);
-  });
-  video.addEventListener('pause', () => {
-    clearInterval(saveInterval);
-    saveProgress();
-  });
-  video.addEventListener('ended', () => {
-    clearInterval(saveInterval);
-    saveProgress();
-  });
-
-  function saveProgress() {
-    fetch('/api/progress', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        animeId: ANIME_UUID,
-        episodeId: parseInt(EPISODE_ID),
-        seasonId: parseInt(SEASON_ID),
-        watchTime: Math.floor(video.currentTime),
-        duration: Math.floor(video.duration || 0),
-        language: document.querySelector('.lang-btn.active')?.dataset.lang || 'Japanese'
-      })
-    });
-  }
+// Comment
+function postComment(e) {
+  e.preventDefault();
+  const input=document.getElementById('comment-input');
+  const content=input.value.trim();
+  if(!content)return;
+  fetch('/api/comment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({animeUuid:ANIME_UUID,content,episodeId:EPISODE_ID})})
+    .then(r=>r.json()).then(d=>{if(d.ok){input.value='';window.location.reload();}});
 }
+
+// Scroll to active episode in sidebar
+document.addEventListener('DOMContentLoaded',()=>{
+  const active=document.querySelector('.sidebar-ep-item.active');
+  if(active) active.scrollIntoView({block:'center',behavior:'smooth'});
+});
 </script>
 </body>
 </html>
