@@ -1,0 +1,12 @@
+{
+  "name": "AniSaw - Watch Anime Online",
+  "short_name": "AniSaw",
+  "description": "Watch anime online free",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0a0a0a",
+  "theme_color": "#0a0a0a",
+  "icons": [
+    { "src": "/img/favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

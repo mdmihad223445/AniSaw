@@ -1,0 +1,76 @@
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dashboard</title>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/admin.css">
+</head>
+<body>
+<div class="admin-layout">
+  <%- include('./sidebar') %>
+  <div class="admin-main">
+    <%- include('./topbar', { title: 'Dashboard' }) %>
+    <div class="admin-content">
+
+      <div class="stats-grid">
+        <div class="stat-card"><div class="stat-icon">🎌</div><div><div class="stat-num"><%= stats.anime %></div><div class="stat-label">Total Anime</div></div></div>
+        <div class="stat-card"><div class="stat-icon">📺</div><div><div class="stat-num"><%= stats.episodes %></div><div class="stat-label">Episodes</div></div></div>
+        <div class="stat-card"><div class="stat-icon">👥</div><div><div class="stat-num"><%= stats.users %></div><div class="stat-label">Users</div></div></div>
+        <div class="stat-card"><div class="stat-icon">▶️</div><div><div class="stat-num"><%= stats.watchSessions %></div><div class="stat-label">Watch Sessions</div></div></div>
+      </div>
+
+      <div class="admin-panel" style="margin-bottom:20px">
+        <div class="panel-header"><h3>Quick Actions</h3></div>
+        <div class="flex gap-10 flex-wrap">
+          <a href="/admin/anime/create" class="btn btn-primary">+ Add TV Series</a>
+          <a href="/admin/anime/create-movie" class="btn btn-primary" style="background:#7c3aed">+ Add Movie / OVA</a>
+          <a href="/admin/hero" class="btn btn-secondary">🖼 Edit Hero Banner</a>
+          <a href="/admin/users" class="btn btn-secondary">👥 Users</a>
+          <a href="/admin/database/export/anime" class="btn btn-secondary">⬇️ Export Backup</a>
+          <a href="/admin/settings" class="btn btn-secondary">⚙️ Site Settings</a>
+        </div>
+      </div>
+
+      <div class="admin-panels-2">
+        <div class="admin-panel">
+          <div class="panel-header"><h3>Recent Anime</h3><a href="/admin/anime" class="btn btn-secondary btn-xs">View All</a></div>
+          <div class="admin-table-wrap"><table class="admin-table">
+            <thead><tr><th></th><th>Title</th><th>Year</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>
+            <% for(const a of recentAnime){ %>
+            <tr>
+              <td><% if(a.poster){ %><img src="<%= a.poster %>" class="table-poster" onerror="this.style.display='none'"><% } else { %><div class="table-poster" style="background:var(--bg3)"></div><% } %></td>
+              <td class="title-cell"><span class="main"><%= a.title %></span></td>
+              <td style="color:var(--text3);font-size:12px"><%= a.year||'—' %></td>
+              <td><span class="badge <%=a.status==='Ongoing'?'badge-green':a.status==='Finished'?'badge-blue':'badge-yellow'%>"><%= a.status %></span></td>
+              <td class="actions-cell">
+                <a href="/admin/anime/<%= a.id %>/seasons" class="btn btn-secondary btn-xs"><%= a.no_seasons?'Episodes':'Seasons' %></a>
+                <a href="/admin/anime/<%= a.id %>/edit" class="btn btn-secondary btn-xs">Edit</a>
+              </td>
+            </tr>
+            <% } %>
+            </tbody>
+          </table></div>
+        </div>
+
+        <div class="admin-panel">
+          <div class="panel-header"><h3>Recent Users</h3><a href="/admin/users" class="btn btn-secondary btn-xs">View All</a></div>
+          <div class="admin-table-wrap"><table class="admin-table">
+            <thead><tr><th></th><th>Username</th><th>Role</th><th>Joined</th></tr></thead>
+            <tbody>
+            <% for(const u of recentUsers){ %>
+            <tr>
+              <td><img src="<%= u.avatar||('https://www.gravatar.com/avatar/x?d=identicon&s=30') %>" class="admin-avatar-sm" onerror="this.src='https://www.gravatar.com/avatar/x?d=identicon&s=30'"></td>
+              <td><a href="/profile/<%= u.username %>" target="_blank" style="color:var(--accent)"><%= u.username %></a></td>
+              <td><span class="badge <%=u.is_admin?'badge-yellow':'badge-gray'%>"><%=u.is_admin?'Admin':'User'%></span></td>
+              <td style="color:var(--text3);font-size:11px"><%= new Date(u.created_at).toLocaleDateString() %></td>
+            </tr>
+            <% } %>
+            </tbody>
+          </table></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="/js/admin.js"></script>
+</body></html>

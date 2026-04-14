@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><%= title %></title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/admin.css">
+  <style>
+    .lang-source-card{border:1px solid var(--border);border-radius:10px;padding:14px;background:var(--bg3);}
+    .lang-source-header{font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.07em;margin-bottom:10px;}
+    .source-toggle{display:flex;gap:8px;margin-bottom:10px;}
+    .toggle-btn{padding:4px 12px;border-radius:20px;font-size:11px;font-weight:600;cursor:pointer;border:1px solid var(--border2);background:var(--bg4);color:var(--text2);transition:all .15s;}
+    .toggle-btn.active{background:var(--accent);border-color:var(--accent);color:#fff;}
+    .source-panel{display:none;}
+    .source-panel.active{display:block;}
+    .upload-zone{border:2px dashed var(--border2);border-radius:8px;padding:16px;text-align:center;cursor:pointer;transition:all .2s;position:relative;}
+    .upload-zone:hover,.upload-zone.drag-over{border-color:var(--accent);background:rgba(59,130,246,.05);}
+    .upload-zone input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%;}
+    .upload-zone-icon{font-size:22px;margin-bottom:4px;}
+    .upload-zone-text{font-size:12px;color:var(--text2);}
+    .upload-zone-hint{font-size:10px;color:var(--text3);margin-top:2px;}
+    .file-chosen{font-size:11px;color:var(--accent-green);margin-top:6px;display:none;}
+    .is-uploaded-badge{display:inline-block;padding:1px 6px;background:rgba(34,197,94,.15);color:var(--accent-green);border-radius:10px;font-size:10px;font-weight:600;}
+    .is-embed-badge{display:inline-block;padding:1px 6px;background:rgba(245,158,11,.15);color:var(--accent-yellow);border-radius:10px;font-size:10px;font-weight:600;}
+    .is-url-badge{display:inline-block;padding:1px 6px;background:rgba(59,130,246,.15);color:var(--accent);border-radius:10px;font-size:10px;font-weight:600;}
+    .ep-table-sources{display:flex;flex-wrap:wrap;gap:4px;}
+    .movie-badge{display:inline-block;background:rgba(59,130,246,.15);color:var(--accent);border-radius:10px;padding:2px 10px;font-size:11px;font-weight:700;margin-left:8px;}
+  </style>
+</head>
+<body class="admin-body">
+<div class="admin-layout">
+  <%- include('../sidebar') %>
+  <div class="admin-main">
+    <%- include('../topbar', { title: (season.no_seasons ? (season.format === 'Movie' ? '🎬 Movie' : '📺 Direct Episodes') : 'Season ' + season.season_number) + ' — ' + season.anime_title }) %>
+    <div class="admin-content">
+      <div class="breadcrumb">
+        <a href="/admin/anime">Anime</a> →
+        <% if (!season.no_seasons) { %>
+        <a href="/admin/anime/<%= season.anime_id %>/seasons"><%= season.anime_title %></a> → Season <%= season.season_number %> Episodes
+        <% } else { %>
+        <a href="/admin/anime/<%= season.anime_id %>/edit"><%= season.anime_title %></a> → <%= season.format === 'Movie' ? 'Movie' : 'Direct Episodes' %>
+        <% } %>
+      </div>
+
+      <div class="admin-panel">
+        <h3>Add <%= season.format === 'Movie' ? 'Movie / Part' : 'New Episode' %> <% if (season.no_seasons) { %><span class="movie-badge"><%= season.format || 'Direct' %></span><% } %></h3>
+        <form action="/admin/seasons/<%= season.id %>/episodes/create" method="POST" enctype="multipart/form-data" id="ep-form">
+          <div class="form-grid-3">
+            <div class="form-group">
+              <label>Episode # <span class="required">*</span></label>
+              <input type="number" name="episode_number" min="1" value="<%= episodes.length + 1 %>" required>
+            </div>
+            <div class="form-group">
+              <label>Title</label>
+              <input type="text" name="title" placeholder="<%= season.format === 'Movie' ? 'Movie title' : 'Episode title' %>">
+            </div>
+            <div class="form-group">
+              <label>Duration (seconds)</label>
+              <input type="number" name="duration" value="<%= season.format === 'Movie' ? '5400' : '1440' %>">
+            </div>
+            <div class="form-group">
+              <label>Air Date</label>
+              <input type="date" name="air_date">
+            </div>
+            <div class="form-group">
+              <label>Thumbnail</label>
+              <input type="file" name="thumbnail" accept="image/*">
+            </div>
+            <% if (parts.length > 0) { %>
+            <div class="form-group">
+              <label>Part (optional)</label>
+              <select name="part_id">
+                <option value="">— No Part —</option>
+                <% for (const p of parts) { %><option value="<%= p.id %>">Part <%= p.part_number %><% if (p.title) { %>: <%= p.title %><% } %></option><% } %>
+              </select>
+            </div>
+            <% } %>
+          </div>
+          <div class="form-group">
+            <label>Description</label>
+            <textarea name="description" rows="2" placeholder="Summary..."></textarea>
+          </div>
+
+          <div style="margin:20px 0 12px;display:flex;align-items:center;gap:12px;">
+            <h4 style="font-size:14px;font-weight:700;">Video Sources by Language</h4>
+            <span style="font-size:11px;color:var(--text3);">Upload file OR paste external URL — file takes priority</span>
+          </div>
+
+          <div class="lang-sources-grid">
+            <% for (const lang of VIDEO_LANGS) { %>
+            <% const key = 'video_' + lang.replace(/\s/g,'_').toLowerCase(); %>
+            <% const urlKey = 'url_' + lang.replace(/\s/g,'_').toLowerCase(); %>
+            <% const embedKey = 'embed_' + lang.replace(/\s/g,'_').toLowerCase(); %>
+            <div class="lang-source-card">
+              <div class="lang-source-header"><%= lang %></div>
+              <div class="source-toggle">
+                <button type="button" class="toggle-btn active" onclick="switchSource('<%= key %>',this,'upload')">📁 Upload File</button>
+                <button type="button" class="toggle-btn" onclick="switchSource('<%= key %>',this,'url')">🔗 External URL</button>
+              </div>
+              <div class="source-panel active" id="panel-upload-<%= key %>">
+                <div class="upload-zone" id="zone-<%= key %>">
+                  <input type="file" name="<%= key %>" accept=".mp4,.mkv,.webm,.avi,.mov,.m4v" onchange="onFileChosen(this,'<%= key %>')">
+                  <div class="upload-zone-icon">🎬</div>
+                  <div class="upload-zone-text">Click or drag & drop</div>
+                  <div class="upload-zone-hint">MP4, MKV, WEBM, AVI, MOV — max 10GB</div>
+                </div>
+                <div class="file-chosen" id="chosen-<%= key %>"></div>
+              </div>
+              <div class="source-panel" id="panel-url-<%= key %>">
+                <div class="form-group" style="margin-bottom:8px;">
+                  <input type="url" name="<%= urlKey %>" placeholder="https://... direct link or embed URL">
+                </div>
+                <label class="check-label-sm">
+                  <input type="checkbox" name="<%= embedKey %>"> Embed / iframe URL
+                </label>
+              </div>
+            </div>
+            <% } %>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn-admin-primary" id="submit-btn">➕ Add Episode</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="admin-panel">
+        <h3>Episodes (<%= episodes.length %>)</h3>
+        <% if (!episodes.length) { %><p class="admin-empty">No episodes yet.</p><% } else { %>
+        <table class="admin-table">
+          <thead><tr><th>#</th><th>Thumb</th><th>Title</th><th>Duration</th><th>Sources</th><th>Date</th><th>Actions</th></tr></thead>
+          <tbody>
+            <% for (const ep of episodes) { %>
+            <tr>
+              <td><%= ep.episode_number %></td>
+              <td><% if (ep.thumbnail) { %><img src="<%= ep.thumbnail %>" style="width:50px;height:32px;object-fit:cover;border-radius:4px;" onerror="this.style.display='none'"><% } else { %>—<% } %></td>
+              <td><%= ep.title || '—' %></td>
+              <td><%= ep.duration ? Math.floor(ep.duration/60)+'m '+(ep.duration%60)+'s' : '—' %></td>
+              <td>
+                <div class="ep-table-sources">
+                  <% for (const src of ep.sources) { %>
+                  <div style="display:flex;align-items:center;gap:3px;margin-bottom:2px;">
+                    <span class="lang-mini-badge"><%= src.language %></span>
+                    <% if (src.video_url.startsWith('/uploads/')) { %>
+                    <span class="is-uploaded-badge">📁 Local</span>
+                    <% } else if (src.is_embed) { %>
+                    <span class="is-embed-badge">🖼 Embed</span>
+                    <% } else { %>
+                    <span class="is-url-badge">🌐 URL</span>
+                    <% } %>
+                  </div>
+                  <% } %>
+                  <% if (!ep.sources.length) { %><span class="no-source">No sources</span><% } %>
+                </div>
+              </td>
+              <td><%= ep.air_date || '—' %></td>
+              <td>
+                <a href="/admin/episodes/<%= ep.id %>/edit" class="btn-admin-sm edit">Edit</a>
+                <form action="/admin/episodes/<%= ep.id %>/delete" method="POST" onsubmit="return confirm('Delete episode?')" style="display:inline">
+                  <button class="btn-admin-sm danger">Delete</button>
+                </form>
+              </td>
+            </tr>
+            <% } %>
+          </tbody>
+        </table>
+        <% } %>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="/js/admin.js"></script>
+<script>
+function switchSource(key, btn, mode) {
+  btn.closest('.source-toggle').querySelectorAll('.toggle-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById('panel-upload-' + key).classList.toggle('active', mode === 'upload');
+  document.getElementById('panel-url-' + key).classList.toggle('active', mode === 'url');
+  if (mode === 'url') { const fi = document.querySelector(`input[name="${key}"]`); if (fi) fi.value = ''; document.getElementById('chosen-' + key).style.display = 'none'; }
+  else { const ui = document.querySelector(`input[name="url_${key.slice(6)}"]`); if (ui) ui.value = ''; }
+}
+function onFileChosen(input, key) {
+  const label = document.getElementById('chosen-' + key);
+  const zone = document.getElementById('zone-' + key);
+  if (input.files && input.files[0]) {
+    const f = input.files[0]; const mb = (f.size/1024/1024).toFixed(1);
+    label.textContent = `✅ ${f.name} (${mb} MB)`; label.style.display = 'block';
+    zone.style.borderColor = '#22c55e'; zone.style.background = 'rgba(34,197,94,.05)';
+  } else { label.style.display = 'none'; zone.style.borderColor = ''; zone.style.background = ''; }
+}
+document.querySelectorAll('.upload-zone').forEach(zone => {
+  zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('drag-over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
+  zone.addEventListener('drop', e => {
+    e.preventDefault(); zone.classList.remove('drag-over');
+    const file = e.dataTransfer.files[0]; if (!file) return;
+    const input = zone.querySelector('input[type=file]');
+    const dt = new DataTransfer(); dt.items.add(file); input.files = dt.files;
+    input.dispatchEvent(new Event('change'));
+  });
+});
+document.getElementById('ep-form').addEventListener('submit', function() {
+  const hasFile = Array.from(this.querySelectorAll('input[type=file]')).some(i => i.name !== 'thumbnail' && i.files && i.files.length > 0);
+  if (hasFile) { const btn = document.getElementById('submit-btn'); btn.textContent = '⏳ Uploading… please wait'; btn.disabled = true; }
+});
+</script>
+</body>
+</html>

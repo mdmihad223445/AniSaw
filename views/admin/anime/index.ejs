@@ -1,0 +1,49 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><%= title %></title><link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Cinzel:wght@400;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="/css/admin.css"></head>
+<body class="admin-body"><div class="admin-layout"><%- include('../sidebar') %><div class="admin-main"><%- include('../topbar', {pageTitle:'Anime'}) %><div class="admin-content">
+<div class="flex justify-between flex-center" style="margin-bottom:16px;flex-wrap:wrap;gap:10px">
+  <div class="flex gap-8 flex-wrap">
+    <a href="/admin/anime/create" class="btn btn-primary">+ Add TV Series</a>
+    <a href="/admin/anime/create-movie" class="btn btn-secondary">+ Add Movie</a>
+  </div>
+  <form method="GET" action="/admin/anime">
+    <div class="admin-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg><input name="q" value="<%= q||'' %>" placeholder="Search anime..."></div>
+  </form>
+</div>
+<div class="admin-panel" style="padding:0;overflow:hidden">
+<div class="admin-table-wrap"><table class="admin-table">
+<thead><tr><th>Poster</th><th>Title</th><th>Format</th><th>Year</th><th>Status</th><th>Featured</th><th>Actions</th></tr></thead>
+<tbody>
+<% if (!anime.length) { %><tr><td colspan="7"><div class="empty-state" style="padding:32px"><p>No anime yet. <a href="/admin/anime/create" style="color:var(--accent)">Add the first one!</a></p></div></td></tr><% } %>
+<% for (const a of anime) { %>
+<tr data-search-row="<%= (a.title+(a.title_english||'')).toLowerCase() %>">
+  <td><% if(a.poster){ %><img src="<%= a.poster %>" class="table-poster" onerror="this.style.display='none'"><% } else { %><div class="table-poster" style="background:var(--surface3);border-radius:6px"></div><% } %></td>
+  <td class="title-cell"><span class="main"><%= a.title %></span><span class="sub"><%= a.title_english!==a.title?a.title_english:'' %></span></td>
+  <td><span class="badge badge-purple"><%= a.format %></span></td>
+  <td style="color:var(--text2)"><%= a.year||'—' %></td>
+  <td><span class="badge <%= a.status==='Ongoing'?'badge-green':a.status==='Finished'?'badge-blue':'badge-yellow' %>"><%= a.status %></span></td>
+  <td style="text-align:center"><%= a.is_featured?'⭐':'—' %></td>
+  <td class="actions-cell">
+    <a href="/anime/<%= a.uuid %>" target="_blank" class="btn btn-secondary btn-xs">View</a>
+    <% if(!a.no_seasons){ %><a href="/admin/anime/<%= a.id %>/seasons" class="btn btn-secondary btn-xs">Seasons</a><% } else { %>
+    <% const s = require('../../../src/routes/admin').__seasonForAnime; %>
+    <a href="/admin/anime/<%= a.id %>/seasons" class="btn btn-secondary btn-xs">Episodes</a>
+    <% } %>
+    <a href="/admin/anime/<%= a.id %>/edit" class="btn btn-secondary btn-xs">Edit</a>
+    <form action="/admin/anime/<%= a.id %>/delete" method="POST" style="display:inline" onsubmit="return confirm('Delete <%= a.title %>?')"><button class="btn btn-danger btn-xs">Delete</button></form>
+  </td>
+</tr>
+<% } %>
+</tbody></table></div></div>
+</div></div></div>
+<script src="/js/admin.js"></script>
+<script>
+const ts = document.querySelector('[data-table-search]');
+if(!ts){
+  const si = document.querySelector('.admin-search input');
+  if(si) si.addEventListener('input',()=>{
+    const q=si.value.toLowerCase();
+    document.querySelectorAll('[data-search-row]').forEach(r=>r.style.display=r.dataset.searchRow.includes(q)?'':'none');
+  });
+}
+</script>
+</body></html>

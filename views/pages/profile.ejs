@@ -1,0 +1,64 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><%= title %></title><link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet"><link rel="stylesheet" href="/css/main.css"></head>
+<body><%- include('../partials/navbar') %>
+<div class="profile-page">
+  <div class="profile-banner-wrap">
+    <div class="profile-banner" style="background-image:url('<%= profileUser.banner||'/img/default-banner.jpg' %>')">
+      <div class="profile-banner-overlay"></div>
+    </div>
+    <div class="profile-header">
+      <img src="<%= profileUser.avatar||'https://www.gravatar.com/avatar/x?d=identicon&s=100' %>" class="profile-avatar" onerror="this.src='https://www.gravatar.com/avatar/x?d=identicon&s=100'">
+      <div class="profile-info">
+        <h1 class="profile-name"><%= profileUser.full_name||profileUser.username %></h1>
+        <p class="profile-username">@<%= profileUser.username %></p>
+        <% if(profileUser.bio){ %><p class="profile-bio"><%= profileUser.bio %></p><% } %>
+        <div class="profile-stats-row">
+          <span><strong><%= profileUser.following_count %></strong> Following</span>
+          <span><strong><%= profileUser.followers_count %></strong> Followers</span>
+          <span><strong><%= watching.length + watched.length %></strong> Anime</span>
+          <% if(profileUser.watch_streak > 0){ %><span>🔥 <strong><%= profileUser.watch_streak %></strong> Day Streak</span><% } %>
+        </div>
+      </div>
+      <div class="profile-actions">
+        <% if(isSelf){ %>
+        <a href="/settings" class="btn-profile-action">⚙️ Edit Profile</a>
+        <% } else if(user){ %>
+        <form action="/api/follow" method="POST">
+          <input type="hidden" name="targetId" value="<%= profileUser.id %>">
+          <button type="submit" class="btn-profile-action <%= isFollowing?'following':'' %>"><%= isFollowing?'✓ Following':'+ Follow' %></button>
+        </form>
+        <% } %>
+      </div>
+    </div>
+  </div>
+
+  <div class="profile-container">
+    <div class="profile-tabs-bar">
+      <button class="profile-tab active" onclick="switchTab('watching',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>Watching <span class="tab-count"><%= watching.length %></span></button>
+      <button class="profile-tab" onclick="switchTab('towatch',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/></svg>To Watch <span class="tab-count"><%= toWatch.length %></span></button>
+      <button class="profile-tab" onclick="switchTab('watched',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>Watched <span class="tab-count"><%= watched.length %></span></button>
+      <button class="profile-tab" onclick="switchTab('collections',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>Collections <span class="tab-count"><%= collections.length %></span></button>
+    </div>
+    <div class="tab-pane active" id="tab-watching">
+      <div class="anime-grid">
+        <% for(const a of watching){%><a href="/anime/<%= a.anime_uuid %>" class="anime-card"><div class="anime-card-img"><img src="<%= a.poster||'/img/no-poster.jpg'%>" alt="<%= a.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'"><div class="continue-progress" style="width:<%= a.progress_percent||0 %>%"></div></div><div class="anime-card-info"><span class="anime-card-title"><%= a.title %></span><span class="anime-card-meta"><%= a.year %></span></div></a><%}%>
+        <% if(!watching.length){%><p class="empty-list">Not watching anything yet.</p><%}%>
+      </div>
+    </div>
+    <div class="tab-pane" id="tab-towatch">
+      <div class="anime-grid"><% for(const a of toWatch){%><a href="/anime/<%= a.anime_uuid %>" class="anime-card"><div class="anime-card-img"><img src="<%= a.poster||'/img/no-poster.jpg'%>" loading="lazy" onerror="this.src='/img/no-poster.jpg'"></div><div class="anime-card-info"><span class="anime-card-title"><%= a.title %></span><span class="anime-card-meta"><%= a.year %></span></div></a><%}%><% if(!toWatch.length){%><p class="empty-list">Nothing in watch list.</p><%}%></div>
+    </div>
+    <div class="tab-pane" id="tab-watched">
+      <div class="anime-grid"><% for(const a of watched){%><a href="/anime/<%= a.anime_uuid %>" class="anime-card"><div class="anime-card-img"><img src="<%= a.poster||'/img/no-poster.jpg'%>" loading="lazy" onerror="this.src='/img/no-poster.jpg'"></div><div class="anime-card-info"><span class="anime-card-title"><%= a.title %></span><span class="anime-card-meta"><%= a.year %></span></div></a><%}%><% if(!watched.length){%><p class="empty-list">No completed anime yet.</p><%}%></div>
+    </div>
+    <div class="tab-pane" id="tab-collections">
+      <div class="collections-grid-sm">
+        <% for(const c of collections){%><div class="collection-card-sm"><h4><%= c.title %></h4><p><%= c.anime_count %> titles</p></div><%}%>
+        <% if(!collections.length){%><p class="empty-list">No public collections.</p><%}%>
+      </div>
+    </div>
+  </div>
+</div>
+<%- include('../partials/footer') %>
+<script src="/js/main.js"></script>
+<script>function switchTab(id,btn){document.querySelectorAll('.tab-pane').forEach(p=>p.classList.remove('active'));document.querySelectorAll('.profile-tab').forEach(b=>b.classList.remove('active'));document.getElementById('tab-'+id).classList.add('active');btn.classList.add('active');}</script>
+</body></html>

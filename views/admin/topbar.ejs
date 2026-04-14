@@ -1,0 +1,20 @@
+<div class="admin-topbar">
+  <div class="topbar-left">
+    <button class="hamburger-btn" onclick="toggleSidebar()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+    </button>
+    <h1 class="topbar-title"><%= typeof pageTitle !== 'undefined' ? pageTitle : title %></h1>
+  </div>
+  <div class="topbar-right">
+    <span class="topbar-user">
+      <img src="<%= user && user.avatar ? user.avatar : 'https://www.gravatar.com/avatar/x?d=identicon&s=28' %>" alt="" onerror="this.src='https://www.gravatar.com/avatar/x?d=identicon&s=28'">
+      <%= user ? user.username : 'Admin' %>
+    </span>
+  </div>
+</div>
+<% if (typeof messages !== 'undefined' && messages && messages.success && messages.success.length > 0) { %>
+<div class="admin-flash success" id="flash-msg"><%= messages.success[0] %></div>
+<% } %>
+<% if (typeof messages !== 'undefined' && messages && messages.error && messages.error.length > 0) { %>
+<div class="admin-flash error" id="flash-msg"><%= messages.error[0] %></div>
+<% } %>

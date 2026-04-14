@@ -1,0 +1,13 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><%= title %></title><link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet"><link rel="stylesheet" href="/css/main.css"></head>
+<body><%- include('../partials/navbar') %>
+<div class="page-news">
+  <div class="page-header-bg" style="padding-bottom:0"><h1 class="page-title-large">News</h1></div>
+  <div class="news-container">
+    <% if(featured){%><div class="news-hero" style="background-image:url('<%= featured.thumbnail||'/img/news-placeholder.jpg' %>')"><div class="news-hero-overlay"></div><div class="news-hero-content"><span class="news-time">Just now</span><h2 class="news-hero-title"><%= featured.title %></h2><a href="#" class="btn-white-sm">Read More</a></div></div><%}%>
+    <% if(news.length>=2){%><div class="news-grid"><% for(const n of news.slice(0,2)){%><div class="news-card-large" style="background-image:url('<%= n.thumbnail||'/img/news-placeholder.jpg' %>')"><div class="news-card-overlay"></div><div class="news-card-content"><span class="news-time">Recently</span><h3 class="news-card-title"><%= n.title %></h3></div></div><%}%></div><%}%>
+    <% if(news.length>=5){%><div class="news-grid-3"><% for(const n of news.slice(2,5)){%><div class="news-card-med" style="background-image:url('<%= n.thumbnail||'/img/news-placeholder.jpg' %>')"><div class="news-card-overlay"></div><div class="news-card-content"><span class="news-time">Recently</span><h3 class="news-card-title"><%= n.title %></h3></div></div><%}%></div><%}%>
+    <% if(news.length>=7){%><div class="news-grid-2"><% for(const n of news.slice(5,7)){%><div class="news-card-large" style="background-image:url('<%= n.thumbnail||'/img/news-placeholder.jpg' %>')"><div class="news-card-overlay"></div><div class="news-card-content"><span class="news-time">Recently</span><h3 class="news-card-title"><%= n.title %></h3></div></div><%}%></div><%}%>
+    <div class="show-more-wrap"><button class="btn-show-more">Show More</button></div>
+  </div>
+</div>
+<%- include('../partials/footer') %><script src="/js/main.js"></script></body></html>

@@ -1,0 +1,54 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><%= title %></title><link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Cinzel:wght@400;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="/css/admin.css"><style>.lang-source-card{border:1px solid var(--border);border-radius:10px;padding:14px;background:var(--surface2);}.lang-source-header{font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.07em;margin-bottom:8px;}.source-toggle{display:flex;gap:6px;margin-bottom:10px;}.toggle-btn{padding:4px 12px;border-radius:20px;font-size:11px;font-weight:600;cursor:pointer;border:1px solid var(--border2);background:var(--surface3);color:var(--text2);transition:all .15s;}.toggle-btn.active{background:var(--accent);border-color:var(--accent);color:#fff;}.source-panel{display:none;}.source-panel.active{display:block;}.upload-zone{border:2px dashed var(--border2);border-radius:8px;padding:14px;text-align:center;cursor:pointer;transition:all .2s;position:relative;}.upload-zone:hover{border-color:var(--accent);background:rgba(124,58,237,.04);}.upload-zone input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%;}.cur-src{padding:7px 10px;background:var(--surface3);border-radius:6px;margin-bottom:8px;font-size:11px;color:var(--text2);word-break:break-all;}</style></head>
+<body class="admin-body"><div class="admin-layout"><%- include('../sidebar') %><div class="admin-main"><%- include('../topbar',{pageTitle:'Edit Episode '+episode.episode_number}) %><div class="admin-content">
+<div class="admin-panel">
+<form action="/admin/episodes/<%= episode.id %>/edit" method="POST" enctype="multipart/form-data" id="edit-form">
+  <input type="hidden" name="existing_thumbnail" value="<%= episode.thumbnail||'' %>">
+  <div class="form-grid form-grid-3">
+    <div class="form-group"><label class="form-label">Episode #</label><input class="form-input" type="number" name="episode_number" value="<%= episode.episode_number %>" required></div>
+    <div class="form-group"><label class="form-label">Title</label><input class="form-input" name="title" value="<%= episode.title||'' %>"></div>
+    <div class="form-group"><label class="form-label">Duration (seconds)</label><input class="form-input" type="number" name="duration" value="<%= episode.duration||1440 %>"></div>
+    <div class="form-group"><label class="form-label">Air Date</label><input class="form-input" type="date" name="air_date" value="<%= episode.air_date||'' %>"></div>
+    <div class="form-group"><label class="form-label">Thumbnail</label><input type="file" name="thumbnail" accept="image/*" class="form-file"></div>
+  </div>
+  <div class="form-group"><label class="form-label">Description</label><textarea class="form-textarea" name="description" rows="2"><%= episode.description||'' %></textarea></div>
+  <div style="margin:20px 0 12px"><h4 style="font-size:14px;font-weight:700">Video Sources</h4><p style="font-size:11px;color:var(--text3);margin-top:4px">Upload new file, paste new URL, or leave blank to keep current.</p></div>
+  <div class="lang-sources-grid">
+    <% for(const lang of VIDEO_LANGS){ %>
+    <% const key='video_'+lang.replace(/\s/g,'_').toLowerCase(); %>
+    <% const urlKey='url_'+lang.replace(/\s/g,'_').toLowerCase(); %>
+    <% const embedKey='embed_'+lang.replace(/\s/g,'_').toLowerCase(); %>
+    <% const keepKey='keep_'+key; %>
+    <% const src=sources.find(s=>s.language===lang); %>
+    <div class="lang-source-card">
+      <div class="lang-source-header"><%= lang %></div>
+      <% if(src){ %><div class="cur-src"><strong style="color:var(--text);display:block;margin-bottom:2px">Current:</strong><%= src.video_url.startsWith('/uploads/')?'📁 Uploaded file':src.is_embed?'🖼 Embed URL':'🌐 External URL' %> — <a href="<%= src.video_url %>" target="_blank" style="color:var(--accent)">view</a><input type="hidden" name="<%= keepKey %>" value="<%= src.video_url %>"><input type="hidden" name="keep_embed_<%= lang.replace(/\s/g,'_').toLowerCase() %>" value="<%= src.is_embed?'1':'0' %>"></div><%}%>
+      <div class="source-toggle">
+        <button type="button" class="toggle-btn active" onclick="switchSource('<%= key %>',this,'upload')">📁 Upload</button>
+        <button type="button" class="toggle-btn" onclick="switchSource('<%= key %>',this,'url')">🔗 URL</button>
+      </div>
+      <div class="source-panel active" id="panel-upload-<%= key %>">
+        <div class="upload-zone" id="zone-<%= key %>"><input type="file" name="<%= key %>" accept=".mp4,.mkv,.webm,.avi,.mov,.m4v" onchange="onFileChosen(this,'<%= key %>')"><div style="font-size:18px;margin-bottom:3px">🎬</div><div style="font-size:11px;color:var(--text2)">Click or drag video</div><div style="font-size:10px;color:var(--text3);margin-top:2px">MP4, MKV, WEBM — max 10GB</div></div>
+        <div style="font-size:11px;color:var(--accent-green);margin-top:5px;display:none" id="chosen-<%= key %>"></div>
+      </div>
+      <div class="source-panel" id="panel-url-<%= key %>">
+        <div class="form-group" style="margin-bottom:6px"><input class="form-input" type="url" name="<%= urlKey %>" placeholder="New URL (replaces current)"></div>
+        <label class="form-check" style="font-size:11px"><input type="checkbox" name="<%= embedKey %>"> Embed/iframe</label>
+      </div>
+    </div>
+    <% } %>
+  </div>
+  <div class="form-actions">
+    <a href="javascript:history.back()" class="btn btn-secondary">Cancel</a>
+    <button type="submit" class="btn btn-primary" id="save-btn">💾 Save Changes</button>
+  </div>
+</form>
+</div>
+</div></div></div>
+<script src="/js/admin.js"></script>
+<script>
+function switchSource(key,btn,mode){btn.closest('.source-toggle').querySelectorAll('.toggle-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active');document.getElementById('panel-upload-'+key)?.classList.toggle('active',mode==='upload');document.getElementById('panel-url-'+key)?.classList.toggle('active',mode==='url');}
+function onFileChosen(input,key){const l=document.getElementById('chosen-'+key);const z=document.getElementById('zone-'+key);if(input.files&&input.files[0]){const f=input.files[0];l.textContent='✅ '+f.name+' ('+(f.size/1024/1024).toFixed(1)+'MB)';l.style.display='block';if(z)z.style.borderColor='#10b981';}else{if(l)l.style.display='none';}}
+document.addEventListener('dragover',e=>{document.querySelectorAll('.upload-zone').forEach(z=>{if(z.contains(e.target))z.classList.add('drag');});});
+document.getElementById('edit-form')?.addEventListener('submit',function(){const hasFile=Array.from(this.querySelectorAll('input[type=file]')).some(i=>i.name!=='thumbnail'&&i.files&&i.files.length>0);if(hasFile){const btn=document.getElementById('save-btn');btn.textContent='⏳ Uploading…';btn.disabled=true;}});
+</script>
+</body></html>
