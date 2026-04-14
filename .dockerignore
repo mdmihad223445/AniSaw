@@ -1,8 +1,0 @@
-node_modules
-data
-public/uploads
-.env
-*.log
-.git
-.gitignore
-README.md
