@@ -1,72 +1,138 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><%= title %></title><link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Cinzel:wght@400;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="/css/admin.css"></head>
-<body class="admin-body"><div class="admin-layout"><%- include('./sidebar') %><div class="admin-main"><%- include('./topbar',{pageTitle:'Site Settings'}) %><div class="admin-content">
-<form action="/admin/settings" method="POST" enctype="multipart/form-data">
-<div class="panels-grid">
-  <div>
-    <div class="admin-panel">
-      <div class="panel-title">🏠 Site Identity</div>
-      <div class="form-group"><label class="form-label">Site Name</label><input class="form-input" name="site_name" value="<%= settings.site_name||'AniSaw' %>"></div>
-      <div class="form-group"><label class="form-label">Tagline</label><input class="form-input" name="site_tagline" value="<%= settings.site_tagline||'Watch Anime Online Free' %>"></div>
-      <div class="form-group">
-        <label class="form-label">Logo Image <% if(settings.site_logo){ %><a href="<%= settings.site_logo %>" target="_blank" style="color:var(--accent);font-size:11px">(current)</a><% } %></label>
-        <input type="file" name="site_logo_file" accept="image/*" class="form-file">
-      </div>
-      <div class="form-group">
-        <label class="form-label">Favicon <% if(settings.site_favicon){ %><a href="<%= settings.site_favicon %>" target="_blank" style="color:var(--accent);font-size:11px">(current)</a><% } %></label>
-        <input type="file" name="site_favicon_file" accept="image/*,.ico,.svg" class="form-file">
-      </div>
-    </div>
-    <div class="admin-panel">
-      <div class="panel-title">🎬 Hero Banner</div>
-      <p style="font-size:12px;color:var(--text2);margin-bottom:16px">The hero banner is shown on the homepage. Set it to any anime, and choose what media plays in the background.</p>
-      <div class="form-group">
-        <label class="form-label">Featured Anime</label>
-        <select class="form-select" name="hero_anime_uuid">
-          <option value="">— None —</option>
-          <% for(const a of featuredAnime){ %>
-          <option value="<%= a.uuid %>" <%= settings.hero_anime_uuid===a.uuid?'selected':'' %>><%= a.title %></option>
-          <% } %>
-        </select>
-      </div>
-      <div class="form-group">
-        <label class="form-label">Hero Background Type</label>
-        <select class="form-select" name="hero_media_type">
-          <option value="image" <%= settings.hero_media_type==='image'?'selected':'' %>>Static Image / Poster</option>
-          <option value="gif" <%= settings.hero_media_type==='gif'?'selected':'' %>>GIF Animation</option>
-          <option value="video" <%= settings.hero_media_type==='video'?'selected':'' %>>Video (MP4)</option>
-          <option value="youtube" <%= settings.hero_media_type==='youtube'?'selected':'' %>>YouTube Embed</option>
-        </select>
-      </div>
-      <div class="form-group">
-        <label class="form-label">Hero Media URL <span class="hint">Image/GIF/video URL or YouTube embed URL</span></label>
-        <input class="form-input" name="hero_media_url" value="<%= settings.hero_media_url||'' %>" placeholder="https://... or youtube embed URL">
-      </div>
-      <% if(heroAnime){ %>
-      <div style="background:var(--surface2);border-radius:8px;padding:12px;font-size:12px;color:var(--text2)">
-        Current hero: <strong style="color:var(--text)"><%= heroAnime.title %></strong>
-      </div>
-      <% } %>
-    </div>
-  </div>
-  <div>
-    <div class="admin-panel">
-      <div class="panel-title">⚙️ Platform Settings</div>
-      <label class="form-check"><input type="checkbox" name="allow_registration" <%= settings.allow_registration!=='0'?'checked':'' %>> Allow new user registration</label>
-    </div>
-    <div class="admin-panel">
-      <div class="panel-title">📱 PWA Preview</div>
-      <div style="background:var(--surface2);border-radius:12px;padding:16px;text-align:center">
-        <div style="font-size:32px;margin-bottom:8px"><%= settings.site_logo?`<img src='${settings.site_logo}' style='height:48px'>` : '🎌' %></div>
-        <div style="font-size:15px;font-weight:700"><%= settings.site_name||'AniSaw' %></div>
-        <div style="font-size:11px;color:var(--text3);margin-top:4px"><%= settings.site_tagline||'Watch Anime Online' %></div>
-      </div>
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Site Settings</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/admin.css">
+</head>
+<body>
+<div class="admin-layout">
+  <%- include('./sidebar') %>
+  <div class="admin-main">
+    <%- include('./topbar', { title: 'Site Settings' }) %>
+    <div class="admin-content">
+
+      <form action="/admin/settings" method="POST" enctype="multipart/form-data">
+        <div class="admin-panels-2">
+
+          <!-- Site Identity -->
+          <div class="admin-panel">
+            <h3>🏠 Site Identity</h3>
+            <div class="form-group"><label>Site Name</label><input type="text" name="site_name" value="<%= settings.site_name||'AniSaw' %>"></div>
+            <div class="form-group"><label>Tagline</label><input type="text" name="site_tagline" value="<%= settings.site_tagline||'Watch Anime Online Free' %>"></div>
+            <div class="form-group">
+              <label>Logo Image <% if(settings.site_logo){%><a href="<%= settings.site_logo %>" target="_blank" style="color:var(--accent);font-size:11px">(current)</a><%}%></label>
+              <input type="file" name="site_logo_file" accept="image/*">
+            </div>
+            <div class="form-group">
+              <label>Favicon <% if(settings.site_favicon){%><a href="<%= settings.site_favicon %>" target="_blank" style="color:var(--accent);font-size:11px">(current)</a><%}%></label>
+              <input type="file" name="site_favicon_file" accept="image/*,.ico,.svg">
+            </div>
+          </div>
+
+          <!-- Hero Banner -->
+          <div class="admin-panel">
+            <h3>🎬 Hero Banner</h3>
+            <p style="font-size:12px;color:var(--text3);margin-bottom:14px">The big banner shown on the homepage. You can use an image, GIF, or animation.</p>
+            <div class="form-group">
+              <label>Anime shown in hero</label>
+              <select name="hero_anime_uuid">
+                <option value="">— None —</option>
+                <% for(const a of featuredAnime){ %>
+                <option value="<%= a.uuid %>" <%= settings.hero_anime_uuid===a.uuid?'selected':'' %>><%= a.title %></option>
+                <% } %>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Hero Media Type</label>
+              <select name="hero_media_type">
+                <option value="image" <%=settings.hero_media_type==='image'?'selected':''%>>Image / GIF / Animation</option>
+                <option value="video" <%=settings.hero_media_type==='video'?'selected':''%>>Video</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Hero Media URL <span class="hint">(image URL or video URL)</span></label>
+              <input type="url" name="hero_media_url" value="<%= settings.hero_media_url||'' %>" placeholder="https://...">
+            </div>
+            <div class="form-group">
+              <label>Or upload hero image/GIF <% if(settings.hero_media_url && !settings.hero_media_url.startsWith('http')){%><a href="<%= settings.hero_media_url %>" target="_blank" style="color:var(--accent);font-size:11px">(current)</a><%}%></label>
+              <input type="file" name="hero_file" accept="image/*,video/*,.gif">
+            </div>
+            <% if (heroAnime) { %>
+            <div class="info-box">Current hero: <strong><%= heroAnime.title %></strong></div>
+            <% } %>
+          </div>
+
+        </div>
+
+        <!-- Social Links -->
+        <div class="admin-panel">
+          <h3>🔗 Social Links & Footer</h3>
+          <p style="font-size:12px;color:var(--text3);margin-bottom:18px">These appear in the footer. Toggle to show/hide each. Leave URL empty to use a placeholder link.</p>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label style="display:flex;align-items:center;justify-content:space-between">
+                Telegram URL
+                <label class="check-label" style="margin:0">
+                  <input type="checkbox" name="social_telegram_enabled" <%=settings.social_telegram_enabled!=='0'?'checked':''%>> Show
+                </label>
+              </label>
+              <input type="url" name="social_telegram" value="<%= settings.social_telegram||'' %>" placeholder="https://t.me/yourchannel">
+            </div>
+            <div class="form-group">
+              <label style="display:flex;align-items:center;justify-content:space-between">
+                Discord URL
+                <label class="check-label" style="margin:0">
+                  <input type="checkbox" name="social_discord_enabled" <%=settings.social_discord_enabled!=='0'?'checked':''%>> Show
+                </label>
+              </label>
+              <input type="url" name="social_discord" value="<%= settings.social_discord||'' %>" placeholder="https://discord.gg/yourserver">
+            </div>
+            <div class="form-group">
+              <label style="display:flex;align-items:center;justify-content:space-between">
+                YouTube URL
+                <label class="check-label" style="margin:0">
+                  <input type="checkbox" name="social_youtube_enabled" <%=settings.social_youtube_enabled!=='0'?'checked':''%>> Show
+                </label>
+              </label>
+              <input type="url" name="social_youtube" value="<%= settings.social_youtube||'' %>" placeholder="https://youtube.com/@yourchannel">
+            </div>
+            <div class="form-group">
+              <label style="display:flex;align-items:center;justify-content:space-between">
+                Instagram URL
+                <label class="check-label" style="margin:0">
+                  <input type="checkbox" name="social_instagram_enabled" <%=settings.social_instagram_enabled!=='0'?'checked':''%>> Show
+                </label>
+              </label>
+              <input type="url" name="social_instagram" value="<%= settings.social_instagram||'' %>" placeholder="https://instagram.com/yourprofile">
+            </div>
+          </div>
+        </div>
+
+        <!-- Site Controls -->
+        <div class="admin-panel">
+          <h3>⚙️ Site Controls</h3>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label class="check-label">
+                <input type="checkbox" name="allow_registration" <%=settings.allow_registration!=='0'?'checked':''%>>
+                Allow new user registrations
+              </label>
+            </div>
+            <div class="form-group">
+              <label class="check-label">
+                <input type="checkbox" name="maintenance_mode" <%=settings.maintenance_mode==='1'?'checked':''%>>
+                Maintenance mode (blocks public access)
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">💾 Save All Settings</button>
+        </div>
+      </form>
     </div>
   </div>
 </div>
-<div style="display:flex;justify-content:flex-end;margin-top:8px">
-  <button type="submit" class="btn btn-primary">💾 Save All Settings</button>
-</div>
-</form>
-</div></div></div>
 <script src="/js/admin.js"></script>
 </body></html>

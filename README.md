@@ -1,54 +1,100 @@
 # 🎌 AniSaw — Anime Streaming Platform
 
-Full-stack anime streaming site — Node.js, EJS, SQLite, Railway-ready.
+Full-stack anime streaming website — Node.js, EJS, SQLite, Railway-ready.
 
 ---
 
-## 🚀 Deploy to Railway
+## 🚀 Deploy to Railway in 4 steps
 
-### Step 1 — Push to GitHub
+### 1. Extract & push to GitHub
 ```bash
+# Extract the zip, rename folder
+mv kurosaw anisaw
+cd anisaw
+
 git init
 git add .
-git commit -m "AniSaw initial commit"
+git commit -m "AniSaw v3 - initial"
 git branch -M main
 git remote add origin https://github.com/YOUR_USERNAME/anisaw.git
 git push -u origin main
 ```
 
-### Step 2 — Deploy on Railway
+### 2. Deploy on Railway
 1. Go to **[railway.app](https://railway.app)** → login with GitHub
-2. Click **New Project** → **Deploy from GitHub repo**
-3. Select your `anisaw` repo → Railway deploys automatically
+2. **New Project** → **Deploy from GitHub repo** → select `anisaw`
+3. Railway auto-detects Node.js via `nixpacks.toml` and deploys
 
-### Step 3 — Set Environment Variables
-In Railway dashboard → your service → **Variables** tab:
+### 3. Add environment variables
+In Railway → your service → **Variables** tab:
 ```
-SESSION_SECRET = put-any-long-random-string-here
-NODE_ENV = production
+SESSION_SECRET = any-long-random-secret-here
+NODE_ENV      = production
 ```
 
-### Step 4 — Live!
-Your site will be at `https://anisaw-production.up.railway.app`
+### 4. Open your site
+Railway provides a URL like: `https://anisaw-production.up.railway.app`
 
 ---
 
-## 👑 Default Admin Account
+## 👑 Default Admin
 | Field    | Value                   |
 |----------|-------------------------|
 | Email    | mdmihad929016@gmail.com |
 | Password | MDMIHAD22               |
-
-Admin panel: `https://your-app.up.railway.app/admin`
-
----
-
-## ⚠️ Railway Storage Warning
-Railway filesystem resets on each deploy. Use **external video URLs** (YouTube embed, Google Drive, Streamtape) not file uploads. Export your data regularly from `/admin/database`.
+| Admin URL| /admin                  |
 
 ---
 
-## 🏠 Run Locally
+## 📋 How to add anime
+
+1. Login to `/admin`
+2. Click **+ Add TV Series** (has seasons) or **+ Add Movie** (no seasons)
+3. Fill in title, synopsis, genres, upload poster/banner
+4. For TV Series: Add Seasons → Add Episodes
+5. For Movie: Goes straight to Episodes
+6. In each episode, add video URL per language (Hindi, Bangla, English, Japanese, Hindi Fan Dub, Bangla Fan Dub)
+   - Paste YouTube link → auto-converts to embed
+   - Paste any direct video URL
+   - Or upload a video file (up to 10GB)
+
+---
+
+## ⚙️ Admin Panel sections
+
+| Page | What it does |
+|------|-------------|
+| Dashboard | Overview stats + quick actions |
+| Anime | Add/edit/delete anime, seasons, episodes |
+| Hero Banner | Set homepage hero anime + background media |
+| News | Publish news articles |
+| Users | Create/edit/delete users, toggle admin |
+| Site Settings | Site name, logo, favicon, social links |
+| Database | Export/import anime & users as JSON backup |
+| AI Assistant | AI chat that knows your anime catalog |
+| System Logs | See recent activity & errors |
+
+---
+
+## 🔗 Social links in footer
+
+Go to **Admin → Site Settings** → Social Links section.
+Add URLs for Telegram, Discord, YouTube, Instagram.
+Each can be individually enabled/disabled.
+
+---
+
+## ⚠️ Railway storage note
+
+Railway filesystem resets on each deploy. For videos use **external URLs**:
+- YouTube: paste any YouTube link, auto-converts to embed
+- Google Drive, Mega, Streamtape, etc.
+
+Always export your data from **Admin → Database** before redeploying.
+
+---
+
+## 🏠 Run locally
 ```bash
 npm install
 npm start

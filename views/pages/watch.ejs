@@ -177,7 +177,7 @@
       <div id="comments-list">
         <% for (const c of comments) { %>
         <div class="comment-item">
-          <img src="<%= c.avatar||('https://www.gravatar.com/avatar/'+require('crypto').createHash('md5').update((c.email||'').toLowerCase()).digest('hex')+'?d=identicon&s=32') %>" class="comment-avatar" onerror="this.src='https://www.gravatar.com/avatar/x?d=identicon&s=32'">
+          <img src="<%= c.avatar || gravatarUrl(c.email, 32) %>" class="comment-avatar" onerror="this.src='https://www.gravatar.com/avatar/x?d=identicon&s=32'">
           <div class="comment-body">
             <span class="comment-user"><%= c.username %></span>
             <% if (c.timestamp_sec) { %><span class="comment-timestamp" onclick="seekToTime(<%= c.timestamp_sec %>)"><%= Math.floor(c.timestamp_sec/60) %>:<%= String(c.timestamp_sec%60).padStart(2,'0') %></span><% } %>

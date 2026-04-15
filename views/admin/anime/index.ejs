@@ -25,7 +25,6 @@
   <td class="actions-cell">
     <a href="/anime/<%= a.uuid %>" target="_blank" class="btn btn-secondary btn-xs">View</a>
     <% if(!a.no_seasons){ %><a href="/admin/anime/<%= a.id %>/seasons" class="btn btn-secondary btn-xs">Seasons</a><% } else { %>
-    <% const s = require('../../../src/routes/admin').__seasonForAnime; %>
     <a href="/admin/anime/<%= a.id %>/seasons" class="btn btn-secondary btn-xs">Episodes</a>
     <% } %>
     <a href="/admin/anime/<%= a.id %>/edit" class="btn btn-secondary btn-xs">Edit</a>

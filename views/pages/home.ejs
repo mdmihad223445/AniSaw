@@ -34,7 +34,6 @@
       <h1 class="hero-title"><%= heroAnime.title %></h1>
       <p class="hero-synopsis"><%= (heroAnime.synopsis||'').substring(0,120) %><% if((heroAnime.synopsis||'').length>120){ %>...<% } %></p>
       <div class="hero-actions">
-        <% const heroSeasons = (() => { const db = require('better-sqlite3'); return null; })(); %>
         <a href="/anime/<%= heroAnime.uuid %>" class="btn-hero-primary">
           <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
           Watch

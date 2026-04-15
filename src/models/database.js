@@ -268,6 +268,14 @@ function initDb() {
   // Default site settings
   const defaultSettings = {
     site_name: 'AniSaw',
+    social_telegram: '',
+    social_discord: '',
+    social_youtube: '',
+    social_instagram: '',
+    social_telegram_enabled: '1',
+    social_discord_enabled: '1',
+    social_youtube_enabled: '1',
+    social_instagram_enabled: '1',
     site_tagline: 'Watch Anime Online Free',
     site_logo: '',
     site_favicon: '',

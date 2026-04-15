@@ -1,19 +1,22 @@
 # Dependencies
 node_modules/
 
-# Database files (auto-created on first run)
-data/
-*.db
-*.db-shm
-*.db-wal
+# Database (auto-created on first run)
+data/*.db
+data/*.db-shm
+data/*.db-wal
 
 # Uploaded files (use external URLs on Railway)
-public/uploads/videos/
-public/uploads/thumbnails/
+public/uploads/videos/*
+public/uploads/thumbnails/*
+public/uploads/hero/*
+!public/uploads/videos/.gitkeep
+!public/uploads/thumbnails/.gitkeep
 
 # Environment
 .env
 .env.local
+.env.production
 
 # Logs
 *.log

@@ -375,7 +375,7 @@ router.get('/settings', (req,res) => {
   const featuredAnime = db.prepare('SELECT id,uuid,title,poster FROM anime ORDER BY title ASC').all();
   res.render('admin/settings', { title: 'Site Settings', settings, heroAnime, featuredAnime, messages: req.flash() });
 });
-router.post('/settings', upload.fields([{name:'site_logo_file',maxCount:1},{name:'site_favicon_file',maxCount:1}]), (req,res) => {
+router.post('/settings', upload.fields([{name:'site_logo_file',maxCount:1},{name:'site_favicon_file',maxCount:1},{name:'hero_file',maxCount:1}]), (req,res) => {
   const { site_name, site_tagline, hero_anime_uuid, hero_media_type, hero_media_url, allow_registration } = req.body;
   if (req.files?.site_logo_file) setSetting('site_logo', '/uploads/thumbnails/'+req.files.site_logo_file[0].filename);
   if (req.files?.site_favicon_file) setSetting('site_favicon', '/uploads/thumbnails/'+req.files.site_favicon_file[0].filename);
@@ -385,6 +385,18 @@ router.post('/settings', upload.fields([{name:'site_logo_file',maxCount:1},{name
   if (hero_media_type) setSetting('hero_media_type', hero_media_type);
   if (hero_media_url !== undefined) setSetting('hero_media_url', hero_media_url);
   setSetting('allow_registration', allow_registration ? '1' : '0');
+  setSetting('maintenance_mode', req.body.maintenance_mode ? '1' : '0');
+  // Social links
+  setSetting('social_telegram', req.body.social_telegram || '');
+  setSetting('social_discord', req.body.social_discord || '');
+  setSetting('social_youtube', req.body.social_youtube || '');
+  setSetting('social_instagram', req.body.social_instagram || '');
+  setSetting('social_telegram_enabled', req.body.social_telegram_enabled ? '1' : '0');
+  setSetting('social_discord_enabled', req.body.social_discord_enabled ? '1' : '0');
+  setSetting('social_youtube_enabled', req.body.social_youtube_enabled ? '1' : '0');
+  setSetting('social_instagram_enabled', req.body.social_instagram_enabled ? '1' : '0');
+  // Hero file upload
+  if (req.files?.hero_file) setSetting('hero_media_url', '/uploads/hero/' + req.files.hero_file[0].filename);
   req.flash('success','Settings saved!');
   res.redirect('/admin/settings');
 });

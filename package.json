@@ -8,7 +8,8 @@
   },
   "scripts": {
     "start": "node src/app.js",
-    "dev": "nodemon src/app.js"
+    "dev": "nodemon src/app.js",
+    "build": "echo No build step"
   },
   "dependencies": {
     "express": "^4.18.2",
@@ -20,12 +21,7 @@
     "connect-sqlite3": "^0.9.13",
     "express-flash": "^0.0.2",
     "method-override": "^3.0.0",
-    "uuid": "^9.0.0",
-    "node-fetch": "^2.7.0",
-    "sharp": "^0.33.2",
-    "compression": "^1.7.4",
-    "helmet": "^7.1.0",
-    "express-rate-limit": "^7.1.5"
+    "uuid": "^9.0.0"
   },
   "devDependencies": {
     "nodemon": "^3.0.3"

@@ -20,7 +20,7 @@
             <input type="hidden" name="existing_avatar" value="<%= editUser.avatar||'' %>">
 
             <!-- Avatar preview -->
-            <% const gh = require('crypto').createHash('md5').update((editUser.email||'').trim().toLowerCase()).digest('hex'); %>
+            
             <div style="text-align:center;margin-bottom:20px">
               <img id="avatar-preview" src="<%= editUser.avatar && !editUser.avatar.includes('default') ? editUser.avatar : 'https://www.gravatar.com/avatar/'+gh+'?d=identicon&s=80' %>" class="user-edit-avatar" onerror="this.src='https://www.gravatar.com/avatar/0?d=identicon&s=80'">
               <div style="font-size:11px;color:var(--text3);margin-top:4px">Avatar (leave empty to use Gravatar)</div>

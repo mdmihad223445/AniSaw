@@ -15,7 +15,7 @@
       <div class="admin-panel" style="max-width:600px">
         <form action="/admin/users/<%= editUser.id %>/edit" method="POST" enctype="multipart/form-data">
           <div style="display:flex;align-items:center;gap:16px;margin-bottom:24px">
-            <img src="<%= editUser.avatar||('https://www.gravatar.com/avatar/'+require('crypto').createHash('md5').update((editUser.email||'').toLowerCase()).digest('hex')+'?d=identicon&s=80') %>" style="width:80px;height:80px;border-radius:50%;object-fit:cover;border:2px solid var(--border2)" id="avatar-preview" onerror="this.src='https://www.gravatar.com/avatar/x?d=identicon&s=80'">
+            <img src="<%= editUser.avatar || gravatarUrl(editUser.email, 80) %>" style="width:80px;height:80px;border-radius:50%;object-fit:cover;border:2px solid var(--border2)" id="avatar-preview" onerror="this.src='https://www.gravatar.com/avatar/x?d=identicon&s=80'">
             <div>
               <div style="font-size:15px;font-weight:700"><%= editUser.username %></div>
               <div style="font-size:12px;color:var(--text3)"><%= editUser.email %></div>
