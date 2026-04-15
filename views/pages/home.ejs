@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title><%= title %></title>
-<meta property="og:title" content="<%= siteName %> - Watch Anime Online">
-<meta property="og:description" content="<%= ogDesc %>">
+<meta property="og:title" content="<%= typeof siteName !== 'undefined' ? siteName : 'AniSaw' %> - Watch Anime Online">
+<meta property="og:description" content="<%= typeof ogDesc !== 'undefined' ? ogDesc : '' %>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 <link rel="manifest" href="/manifest.json">

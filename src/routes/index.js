@@ -48,9 +48,10 @@ router.get('/', (req, res) => {
   const ogDesc = getSetting('site_tagline') || 'Watch anime online free';
   res.render('pages/home', {
     title: `${siteName()} - Watch Anime Online`,
+    ogDesc,
     heroAnime, heroMediaUrl, heroMediaType,
     continueWatching, special, collections, trending, popular,
-    siteName: siteName(), messages: req.flash()
+    messages: req.flash()
   });
 });
 
