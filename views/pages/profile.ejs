@@ -6,7 +6,7 @@
       <div class="profile-banner-overlay"></div>
     </div>
     <div class="profile-header">
-      <img src="<%= profileUser.avatar||'https://www.gravatar.com/avatar/x?d=identicon&s=100' %>" class="profile-avatar" onerror="this.src='https://www.gravatar.com/avatar/x?d=identicon&s=100'">
+      <img src="<%= profileUser.avatarUrl || profileUser.avatar || gravatarUrl(profileUser.email, 80) %>" class="profile-avatar" onerror="this.src='https://www.gravatar.com/avatar/x?d=identicon&s=80'">
       <div class="profile-info">
         <h1 class="profile-name"><%= profileUser.full_name||profileUser.username %></h1>
         <p class="profile-username">@<%= profileUser.username %></p>

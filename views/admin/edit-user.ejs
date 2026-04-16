@@ -28,23 +28,23 @@
 
             <div class="form-grid" style="gap:14px">
               <div class="form-group">
-                <label class="form-label">Upload Avatar</label>
+                <label style="display:block;font-size:12px;font-weight:500;color:var(--text2);margin-bottom:6px">Upload Avatar</label>
                 <input class="form-control" type="file" name="avatar" accept="image/*" onchange="previewAvatar(this)">
               </div>
               <div class="form-group">
-                <label class="form-label">Email <span class="req">*</span></label>
+                <label style="display:block;font-size:12px;font-weight:500;color:var(--text2);margin-bottom:6px">Email <span class="req">*</span></label>
                 <input class="form-control" type="email" name="email" value="<%= editUser.email %>" required>
               </div>
               <div class="form-group">
-                <label class="form-label">Username <span class="req">*</span></label>
+                <label style="display:block;font-size:12px;font-weight:500;color:var(--text2);margin-bottom:6px">Username <span class="req">*</span></label>
                 <input class="form-control" type="text" name="username" value="<%= editUser.username %>" required>
               </div>
               <div class="form-group">
-                <label class="form-label">Full Name</label>
+                <label style="display:block;font-size:12px;font-weight:500;color:var(--text2);margin-bottom:6px">Full Name</label>
                 <input class="form-control" type="text" name="full_name" value="<%= editUser.full_name||'' %>">
               </div>
               <div class="form-group">
-                <label class="form-label">New Password <span style="font-size:11px;color:var(--text3)">(leave empty to keep current)</span></label>
+                <label style="display:block;font-size:12px;font-weight:500;color:var(--text2);margin-bottom:6px">New Password <span style="font-size:11px;color:var(--text3)">(leave empty to keep current)</span></label>
                 <input class="form-control" type="password" name="password" placeholder="Enter new password">
               </div>
               <label class="check-row">

@@ -40,7 +40,7 @@
           <div class="season-content <%= (s.season_number===1||anime.no_seasons)?'active':'' %>" id="season-<%= s.id %>">
             <div class="episode-list">
               <% for(const ep of s.episodes){ %>
-              <a href="/watch/<%= anime.uuid %>/<%= ep.id %>" class="episode-item">
+              <a href="/watch/<%= anime.slug||anime.uuid %>/<%= ep.id %>" class="episode-item">
                 <div class="ep-thumb">
                   <img src="<%= ep.thumbnail||'/img/ep-placeholder.jpg' %>" alt="" onerror="this.src='/img/ep-placeholder.jpg'">
                   <div class="ep-play-icon">▶</div>
@@ -71,7 +71,7 @@
     <section class="home-section">
       <h2 class="section-title">You May Also Like</h2>
       <div class="anime-row">
-        <% for(const a of related){ %><a href="/anime/<%= a.uuid %>" class="anime-card"><div class="anime-card-img"><img src="<%= a.poster||'/img/no-poster.jpg' %>" alt="<%= a.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'"></div><div class="anime-card-info"><span class="anime-card-title"><%= a.title %></span><span class="anime-card-meta"><%= a.year %></span></div></a><% } %>
+        <% for(const a of related){ %><a href="/anime/<%= a.slug||a.uuid %>" class="anime-card"><div class="anime-card-img"><img src="<%= a.poster||'/img/no-poster.jpg' %>" alt="<%= a.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'"></div><div class="anime-card-info"><span class="anime-card-title"><%= a.title %></span><span class="anime-card-meta"><%= a.year %></span></div></a><% } %>
       </div>
     </section>
     <% } %>

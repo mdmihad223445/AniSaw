@@ -6,7 +6,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { v4: uuidv4 } = require('uuid');
 const bcrypt = require('bcryptjs');
-const { getDb, systemLog, getSetting, setSetting } = require('../models/database');
+const { getDb, systemLog, getSetting, setSetting, makeSlug } = require('../models/database');
 const { requireAdmin } = require('../middleware/auth');
 
 const VIDEO_LANGS = ['Hindi','Bangla','English','Japanese','Hindi Fan Dub','Bangla Fan Dub'];
@@ -366,6 +366,38 @@ router.post('/news/:id/delete', (req,res) => {
   res.redirect('/admin/news');
 });
 
+
+// ===== HERO BANNER =====
+router.get('/hero', (req, res) => {
+  const db = getDb();
+  const anime = db.prepare('SELECT id, uuid, title, year, poster FROM anime ORDER BY title ASC').all();
+  const currentHeroUuid = getSetting('hero_anime_uuid') || '';
+  const currentHeroAnime = currentHeroUuid ? db.prepare('SELECT * FROM anime WHERE uuid=?').get(currentHeroUuid) : null;
+  const currentMediaUrl = getSetting('hero_media_url') || '';
+  const currentMediaType = getSetting('hero_media_type') || 'image';
+  res.render('admin/hero', { title: 'Hero Banner', anime, currentHeroUuid, currentHeroAnime, currentMediaUrl, currentMediaType, messages: req.flash() });
+});
+
+router.post('/hero', upload.fields([{name:'hero_file',maxCount:1}]), (req, res) => {
+  const { hero_anime_uuid, hero_media_type, hero_media_url } = req.body;
+  setSetting('hero_anime_uuid', hero_anime_uuid || '');
+  setSetting('hero_media_type', hero_media_type || 'image');
+  if (req.files?.hero_file) {
+    setSetting('hero_media_url', '/uploads/hero/' + req.files.hero_file[0].filename);
+  } else if (hero_media_url !== undefined) {
+    // Auto-convert YouTube watch URL to embed
+    let url = hero_media_url;
+    if (url.includes('youtube.com/watch')) {
+      const m = url.match(/[?&]v=([^&]+)/);
+      if (m) url = 'https://www.youtube.com/embed/' + m[1] + '?autoplay=1&mute=1&loop=1&controls=0&playlist=' + m[1];
+    }
+    setSetting('hero_media_url', url);
+  }
+  systemLog(getDb(), 'info', 'Hero banner updated');
+  req.flash('success', 'Hero banner saved!');
+  res.redirect('/admin/hero');
+});
+
 // ===== SETTINGS =====
 router.get('/settings', (req,res) => {
   const db = getDb();
@@ -387,6 +419,7 @@ router.post('/settings', upload.fields([{name:'site_logo_file',maxCount:1},{name
   setSetting('allow_registration', allow_registration ? '1' : '0');
   setSetting('maintenance_mode', req.body.maintenance_mode ? '1' : '0');
   // Social links
+  if (req.body.site_name_color) setSetting('site_name_color', req.body.site_name_color);
   setSetting('social_telegram', req.body.social_telegram || '');
   setSetting('social_discord', req.body.social_discord || '');
   setSetting('social_youtube', req.body.social_youtube || '');
@@ -505,63 +538,73 @@ router.get('/ai', (req,res) => {
   const db = getDb();
   const animeCount = db.prepare('SELECT COUNT(*) as c FROM anime').get().c;
   const userCount = db.prepare('SELECT COUNT(*) as c FROM users').get().c;
-  res.render('admin/ai', { title: 'AI Assistant', animeCount, userCount, messages: req.flash() });
+  const settings = {};
+  db.prepare('SELECT key,value FROM site_settings').all().forEach(r => settings[r.key] = r.value);
+  res.render('admin/ai', { title: 'AI Assistant', animeCount, userCount, settings, messages: req.flash() });
+});
+
+router.post('/ai/settings', (req, res) => {
+  const { ai_api_key } = req.body;
+  if (ai_api_key && !ai_api_key.startsWith('•')) {
+    setSetting('ai_api_key', ai_api_key.trim());
+    systemLog(getDb(), 'info', 'AI API key updated');
+  }
+  req.flash('success', 'AI settings saved!');
+  res.redirect('/admin/ai');
 });
 
 router.post('/ai/chat', async (req, res) => {
+  const { message } = req.body;
+  if (!message) return res.json({ reply: 'No message provided.' });
+
+  const apiKey = getSetting('ai_api_key');
+  if (!apiKey) {
+    return res.json({ reply: '⚠️ No API key configured. Go to AI Settings and add your Anthropic API key.' });
+  }
+
   const db = getDb();
-  const { message, history } = req.body;
-  
-  // Build site context
-  const siteAnime = db.prepare('SELECT title, format, status, year, genres, synopsis FROM anime ORDER BY RANDOM() LIMIT 30').all();
-  const topWatched = db.prepare('SELECT a.title, COUNT(*) as views FROM watch_history wh JOIN anime a ON wh.anime_id=a.id GROUP BY a.id ORDER BY views DESC LIMIT 10').all();
-  const siteName = getSetting('site_name') || 'AniSaw';
-  
-  const systemPrompt = `You are an AI assistant for ${siteName}, an anime streaming platform. You are ONLY visible to admins.
+  // Build context about the site
+  const animeList = db.prepare('SELECT title, format, status, year, genres FROM anime ORDER BY created_at DESC LIMIT 50').all()
+    .map(a => `${a.title} (${a.format}, ${a.year||'?'}, ${a.status})`).join(', ');
+  const stats = {
+    anime: db.prepare('SELECT COUNT(*) as c FROM anime').get().c,
+    episodes: db.prepare('SELECT COUNT(*) as c FROM episodes').get().c,
+    users: db.prepare('SELECT COUNT(*) as c FROM users').get().c,
+  };
 
-SITE DATA:
-- Total anime on platform: ${db.prepare('SELECT COUNT(*) as c FROM anime').get().c}
-- Total users: ${db.prepare('SELECT COUNT(*) as c FROM users').get().c}
-- Total episodes: ${db.prepare('SELECT COUNT(*) as c FROM episodes').get().c}
-- Most watched anime: ${topWatched.map(a=>a.title).join(', ')||'none yet'}
-
-ANIME CATALOG SAMPLE:
-${siteAnime.map(a=>`- ${a.title} (${a.format}, ${a.year}, ${a.status})`).join('\n')}
-
-Your job:
-1. Suggest anime to add based on trends, gaps in catalog, user preferences
-2. Answer questions about anime, manga, studios, genres
-3. Analyze what content is missing from the platform
-4. Give recommendations on improving the site
-5. You have knowledge of anime up to 2025
-
-Respond concisely and helpfully. For anime suggestions, explain why they'd be valuable additions.`;
+  const systemPrompt = `You are an AI assistant for AniSaw, an anime streaming website admin panel.
+Site stats: ${stats.anime} anime, ${stats.episodes} episodes, ${stats.users} users.
+Current anime catalog (latest 50): ${animeList || 'No anime yet'}.
+Help the admin manage their anime catalog, suggest additions, find issues, and answer questions.
+Be concise and helpful. Format lists nicely.`;
 
   try {
-    const messages = [
-      ...(history || []),
-      { role: 'user', content: message }
-    ];
-
     const response = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01'
+      },
       body: JSON.stringify({
         model: 'claude-haiku-4-5-20251001',
-        max_tokens: 1000,
+        max_tokens: 1024,
         system: systemPrompt,
-        messages
+        messages: [{ role: 'user', content: message }]
       })
     });
 
+    if (!response.ok) {
+      const err = await response.text();
+      return res.json({ reply: `API error: ${response.status}. Check your API key.` });
+    }
+
     const data = await response.json();
-    if (data.error) throw new Error(data.error.message);
-    const reply = data.content?.[0]?.text || 'Sorry, I could not generate a response.';
-    systemLog(db, 'info', 'AI chat used by admin');
-    res.json({ ok: true, reply });
+    const reply = data.content?.[0]?.text || 'No response received.';
+    systemLog(db, 'info', 'AI chat query: ' + message.substring(0, 50));
+    res.json({ reply });
   } catch(e) {
-    console.error('AI error:', e);
-    res.json({ ok: false, reply: 'AI unavailable. Check your API key in settings or try again later.' });
+    res.json({ reply: 'Error connecting to AI: ' + e.message });
   }
 });
 

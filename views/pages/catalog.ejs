@@ -35,7 +35,7 @@
         </div>
         <div class="catalog-grid">
           <% if(!anime.length){%><div class="no-results">No anime found. Try different filters.</div><%}%>
-          <% for(const a of anime){%><a href="/anime/<%= a.uuid %>" class="anime-card"><div class="anime-card-img"><img src="<%= a.poster||'/img/no-poster.jpg' %>" alt="<%= a.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'"></div><div class="anime-card-info"><span class="anime-card-title"><%= a.title %></span><span class="anime-card-meta"><%= a.year %>, <%=(()=>{try{return JSON.parse(a.genres||'[]')[0];}catch(e){return 'Anime';}})()%></span></div></a><%}%>
+          <% for(const a of anime){%><a href="/anime/<%= a.slug||a.uuid %>" class="anime-card"><div class="anime-card-img"><img src="<%= a.poster||'/img/no-poster.jpg' %>" alt="<%= a.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'"></div><div class="anime-card-info"><span class="anime-card-title"><%= a.title %></span><span class="anime-card-meta"><%= a.year %>, <%=(()=>{try{return JSON.parse(a.genres||'[]')[0];}catch(e){return 'Anime';}})()%></span></div></a><%}%>
         </div>
         <% if(total>limit){%><div class="show-more-wrap"><a href="/catalog?page=<%= page+1 %><% if(filters.year){%>&year=<%= filters.year %><%}%>&sort=<%= filters.sort||'newest' %>" class="btn-show-more">Show More</a></div><%}%>
       </div>

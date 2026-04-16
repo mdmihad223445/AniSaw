@@ -4,13 +4,13 @@
 <form action="/admin/episodes/<%= episode.id %>/edit" method="POST" enctype="multipart/form-data" id="edit-form">
   <input type="hidden" name="existing_thumbnail" value="<%= episode.thumbnail||'' %>">
   <div class="form-grid form-grid-3">
-    <div class="form-group"><label class="form-label">Episode #</label><input class="form-input" type="number" name="episode_number" value="<%= episode.episode_number %>" required></div>
-    <div class="form-group"><label class="form-label">Title</label><input class="form-input" name="title" value="<%= episode.title||'' %>"></div>
-    <div class="form-group"><label class="form-label">Duration (seconds)</label><input class="form-input" type="number" name="duration" value="<%= episode.duration||1440 %>"></div>
-    <div class="form-group"><label class="form-label">Air Date</label><input class="form-input" type="date" name="air_date" value="<%= episode.air_date||'' %>"></div>
-    <div class="form-group"><label class="form-label">Thumbnail</label><input type="file" name="thumbnail" accept="image/*" class="form-file"></div>
+    <div class="form-group"><label style="display:block;font-size:12px;font-weight:500;color:var(--text2);margin-bottom:6px">Episode #</label><input style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:9px 12px;color:var(--text);font-size:13px;outline:none" type="number" name="episode_number" value="<%= episode.episode_number %>" required></div>
+    <div class="form-group"><label style="display:block;font-size:12px;font-weight:500;color:var(--text2);margin-bottom:6px">Title</label><input style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:9px 12px;color:var(--text);font-size:13px;outline:none" name="title" value="<%= episode.title||'' %>"></div>
+    <div class="form-group"><label style="display:block;font-size:12px;font-weight:500;color:var(--text2);margin-bottom:6px">Duration (seconds)</label><input style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:9px 12px;color:var(--text);font-size:13px;outline:none" type="number" name="duration" value="<%= episode.duration||1440 %>"></div>
+    <div class="form-group"><label style="display:block;font-size:12px;font-weight:500;color:var(--text2);margin-bottom:6px">Air Date</label><input style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:9px 12px;color:var(--text);font-size:13px;outline:none" type="date" name="air_date" value="<%= episode.air_date||'' %>"></div>
+    <div class="form-group"><label style="display:block;font-size:12px;font-weight:500;color:var(--text2);margin-bottom:6px">Thumbnail</label><input type="file" name="thumbnail" accept="image/*" style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:7px 12px;color:var(--text2);font-size:13px;cursor:pointer"></div>
   </div>
-  <div class="form-group"><label class="form-label">Description</label><textarea class="form-textarea" name="description" rows="2"><%= episode.description||'' %></textarea></div>
+  <div class="form-group"><label style="display:block;font-size:12px;font-weight:500;color:var(--text2);margin-bottom:6px">Description</label><textarea style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:9px 12px;color:var(--text);font-size:13px;outline:none;resize:vertical;min-height:80px" name="description" rows="2"><%= episode.description||'' %></textarea></div>
   <div style="margin:20px 0 12px"><h4 style="font-size:14px;font-weight:700">Video Sources</h4><p style="font-size:11px;color:var(--text3);margin-top:4px">Upload new file, paste new URL, or leave blank to keep current.</p></div>
   <div class="lang-sources-grid">
     <% for(const lang of VIDEO_LANGS){ %>
@@ -31,7 +31,7 @@
         <div style="font-size:11px;color:var(--accent-green);margin-top:5px;display:none" id="chosen-<%= key %>"></div>
       </div>
       <div class="source-panel" id="panel-url-<%= key %>">
-        <div class="form-group" style="margin-bottom:6px"><input class="form-input" type="url" name="<%= urlKey %>" placeholder="New URL (replaces current)"></div>
+        <div class="form-group" style="margin-bottom:6px"><input style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:9px 12px;color:var(--text);font-size:13px;outline:none" type="url" name="<%= urlKey %>" placeholder="New URL (replaces current)"></div>
         <label class="form-check" style="font-size:11px"><input type="checkbox" name="<%= embedKey %>"> Embed/iframe</label>
       </div>
     </div>

@@ -20,6 +20,14 @@
             <div class="form-group"><label>Site Name</label><input type="text" name="site_name" value="<%= settings.site_name||'AniSaw' %>"></div>
             <div class="form-group"><label>Tagline</label><input type="text" name="site_tagline" value="<%= settings.site_tagline||'Watch Anime Online Free' %>"></div>
             <div class="form-group">
+              <label>Site Name Color <span class="hint">(navbar logo text color)</span></label>
+              <div style="display:flex;gap:10px;align-items:center">
+                <input type="color" name="site_name_color" value="<%= settings.site_name_color||'#ffffff' %>" style="width:48px;height:36px;padding:2px;border-radius:6px;border:1px solid var(--border2);background:var(--bg3);cursor:pointer">
+                <input type="text" name="site_name_color_hex" id="color-hex" value="<%= settings.site_name_color||'#ffffff' %>" placeholder="#ffffff" style="flex:1" oninput="document.querySelector('[name=site_name_color]').value=this.value">
+                <span style="font-size:12px;color:var(--text3)">Preview: <span id="color-preview" style="color:<%= settings.site_name_color||'#ffffff' %>;font-weight:700;font-family:Cinzel,serif"><%= settings.site_name||'AniSaw' %></span></span>
+              </div>
+            </div>
+            <div class="form-group">
               <label>Logo Image <% if(settings.site_logo){%><a href="<%= settings.site_logo %>" target="_blank" style="color:var(--accent);font-size:11px">(current)</a><%}%></label>
               <input type="file" name="site_logo_file" accept="image/*">
             </div>

@@ -1,36 +1,59 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>News</title><link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Cinzel:wght@400;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="/css/admin.css"></head>
-<body class="admin-body"><div class="admin-layout"><%- include('./sidebar') %><div class="admin-main"><%- include('./topbar',{pageTitle:'News'}) %><div class="admin-content">
-<div class="admin-panel">
-  <div class="panel-title">Publish Article</div>
-  <form action="/admin/news/create" method="POST" enctype="multipart/form-data">
-    <div class="form-group"><label class="form-label">Title <span class="req">*</span></label><input class="form-input" name="title" required placeholder="Article headline"></div>
-    <div class="form-group"><label class="form-label">Excerpt <span class="hint">Short summary</span></label><textarea class="form-textarea" name="excerpt" rows="2" placeholder="Brief summary..."></textarea></div>
-    <div class="form-group"><label class="form-label">Content</label><textarea class="form-textarea" name="content" rows="5" placeholder="Full article..."></textarea></div>
-    <div class="form-grid form-grid-2">
-      <div class="form-group"><label class="form-label">Thumbnail</label><input type="file" name="thumbnail" accept="image/*" class="form-file"></div>
-      <div class="form-group" style="display:flex;align-items:flex-end;padding-bottom:4px"><label class="form-check"><input type="checkbox" name="is_featured"> Feature (hero article)</label></div>
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>News</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/admin.css">
+</head>
+<body>
+<div class="admin-layout">
+  <%- include('./sidebar') %>
+  <div class="admin-main">
+    <%- include('./topbar', { title: 'Manage News' }) %>
+    <div class="admin-content">
+
+      <!-- Create Article -->
+      <div class="admin-panel">
+        <h3>📰 Create News Article</h3>
+        <form action="/admin/news/create" method="POST" enctype="multipart/form-data">
+          <div class="form-group"><label>Title <span class="required">*</span></label><input type="text" name="title" required placeholder="Article headline..."></div>
+          <div class="form-group"><label>Excerpt <span class="hint">(short summary shown on cards)</span></label><textarea name="excerpt" rows="2" placeholder="Short description..."></textarea></div>
+          <div class="form-group"><label>Full Content</label><textarea name="content" rows="5" placeholder="Full article text..."></textarea></div>
+          <div class="form-grid-2">
+            <div class="form-group"><label>Thumbnail Image</label><input type="file" name="thumbnail" accept="image/*"></div>
+            <div class="form-group" style="display:flex;align-items:flex-end;padding-bottom:4px">
+              <label class="check-label"><input type="checkbox" name="is_featured"> Mark as Featured (Hero)</label>
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary">Publish Article</button>
+        </form>
+      </div>
+
+      <!-- Article List -->
+      <div class="admin-panel">
+        <div class="panel-header"><h3>All Articles (<%= news.length %>)</h3></div>
+        <% if (!news.length) { %><p class="admin-empty">No articles yet. Create one above.</p><% } %>
+        <div class="admin-table-wrap"><table class="admin-table">
+          <thead><tr><th>Thumbnail</th><th>Title</th><th>Featured</th><th>Published</th><th>Actions</th></tr></thead>
+          <tbody>
+            <% for (const n of news) { %>
+            <tr>
+              <td><% if(n.thumbnail){ %><img src="<%= n.thumbnail %>" style="width:60px;height:40px;object-fit:cover;border-radius:4px" onerror="this.style.display='none'"><% }else{ %>—<% } %></td>
+              <td class="title-cell"><span class="main"><%= n.title %></span></td>
+              <td><% if(n.is_featured){ %><span class="badge badge-yellow">⭐ Featured</span><% }else{ %>—<% } %></td>
+              <td style="font-size:11px;color:var(--text3)"><span data-time="<%= n.created_at %>"><%= new Date(n.created_at).toLocaleDateString() %></span></td>
+              <td>
+                <form action="/admin/news/<%= n.id %>/delete" method="POST" style="display:inline" onsubmit="return confirm('Delete this article?')">
+                  <button class="btn btn-danger btn-xs">Delete</button>
+                </form>
+              </td>
+            </tr>
+            <% } %>
+          </tbody>
+        </table></div>
+      </div>
+
     </div>
-    <button type="submit" class="btn btn-primary">Publish</button>
-  </form>
+  </div>
 </div>
-<div class="admin-panel" style="padding:0;overflow:hidden">
-  <div style="padding:14px 20px;border-bottom:1px solid var(--border)"><div class="panel-title mb-0">Articles (<%= news.length %>)</div></div>
-  <div class="admin-table-wrap"><table class="admin-table">
-    <thead><tr><th>Thumbnail</th><th>Title</th><th>Featured</th><th>Published</th><th>Actions</th></tr></thead>
-    <tbody>
-      <% if(!news.length){ %><tr><td colspan="5"><div class="empty-state" style="padding:32px"><p>No articles yet.</p></div></td></tr><% } %>
-      <% for(const n of news){ %>
-      <tr>
-        <td><% if(n.thumbnail){ %><img src="<%= n.thumbnail %>" style="width:60px;height:40px;object-fit:cover;border-radius:6px" onerror="this.style.display='none'"><% } else { %>—<% } %></td>
-        <td class="title-cell"><span class="main"><%= n.title.substring(0,60) %><% if(n.title.length>60){%>...<% } %></span></td>
-        <td><%= n.is_featured?'⭐ Yes':'—' %></td>
-        <td style="color:var(--text3);font-size:12px"><%= new Date(n.created_at).toLocaleDateString() %></td>
-        <td><form action="/admin/news/<%= n.id %>/delete" method="POST" onsubmit="return confirm('Delete?')" style="display:inline"><button class="btn btn-danger btn-xs">Delete</button></form></td>
-      </tr>
-      <% } %>
-    </tbody>
-  </table></div>
-</div>
-</div></div></div>
 <script src="/js/admin.js"></script>
 </body></html>

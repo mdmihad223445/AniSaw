@@ -59,7 +59,7 @@
       <h2 class="section-title">Continue Watching</h2>
       <div class="anime-row continue-row">
         <% for (const item of continueWatching) { %>
-        <a href="/anime/<%= item.anime_uuid %>" class="anime-card continue-card">
+        <a href="/anime/<%= item.anime_slug||item.anime_uuid %>" class="anime-card continue-card">
           <div class="anime-card-img">
             <img src="<%= item.poster||'/img/no-poster.jpg' %>" alt="<%= item.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'">
             <div class="continue-progress" style="width:<%= item.progress_percent||0 %>%"></div>
@@ -85,7 +85,7 @@
       </div>
       <div class="anime-row">
         <% for (const a of special) { %>
-        <a href="/anime/<%= a.uuid %>" class="anime-card">
+        <a href="/anime/<%= a.slug||a.uuid %>" class="anime-card">
           <div class="anime-card-img">
             <img src="<%= a.poster||'/img/no-poster.jpg' %>" alt="<%= a.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'">
           </div>
@@ -128,7 +128,7 @@
       </div>
       <div class="anime-row">
         <% for (const a of trending) { %>
-        <a href="/anime/<%= a.uuid %>" class="anime-card">
+        <a href="/anime/<%= a.slug||a.uuid %>" class="anime-card">
           <div class="anime-card-img">
             <img src="<%= a.poster||'/img/no-poster.jpg' %>" alt="<%= a.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'">
             <div class="trending-badge">🔥</div>
@@ -151,7 +151,7 @@
       </div>
       <div class="anime-grid">
         <% for (const a of popular) { %>
-        <a href="/anime/<%= a.uuid %>" class="anime-card">
+        <a href="/anime/<%= a.slug||a.uuid %>" class="anime-card">
           <div class="anime-card-img">
             <img src="<%= a.poster||'/img/no-poster.jpg' %>" alt="<%= a.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'">
           </div>

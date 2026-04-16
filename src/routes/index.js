@@ -1,8 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const crypto = require('crypto');
-const { getDb, systemLog, getSetting } = require('../models/database');
-const { requireAuth } = require('../middleware/auth');
+const { getDb, systemLog, getSetting, makeSlug } = require('../models/database');
+const { requireAuth, gravatarUrl } = require('../middleware/auth');
 
 function parseJSON(str, fallback=[]) {
   try { return JSON.parse(str||''); } catch(e) { return fallback; }
@@ -46,9 +46,10 @@ router.get('/', (req, res) => {
   if (heroAnime) heroAnime.genres = parseJSON(heroAnime.genres);
 
   const ogDesc = getSetting('site_tagline') || 'Watch anime online free';
+  const siteNameColor = getSetting('site_name_color') || '#ffffff';
   res.render('pages/home', {
     title: `${siteName()} - Watch Anime Online`,
-    ogDesc,
+    ogDesc, siteNameColor,
     heroAnime, heroMediaUrl, heroMediaType,
     continueWatching, special, collections, trending, popular,
     messages: req.flash()
@@ -102,10 +103,18 @@ router.get('/collections', (req, res) => {
 });
 
 // ===== ANIME DETAIL =====
-router.get('/anime/:uuid', (req, res) => {
+router.get('/anime/:slugOrUuid', (req, res) => {
   const db = getDb();
-  const anime = db.prepare('SELECT * FROM anime WHERE uuid=?').get(req.params.uuid);
+  const param = req.params.slugOrUuid;
+  // Try slug first (e.g. jujutsu-kaisen), then fall back to uuid
+  let anime = db.prepare('SELECT * FROM anime WHERE slug=?').get(param);
+  if (!anime) anime = db.prepare('SELECT * FROM anime WHERE uuid=?').get(param);
   if (!anime) return res.status(404).render('pages/error', { title:'404', message:'Anime not found', user:res.locals.user, siteName: siteName() });
+  
+  // Redirect to slug URL if accessed by uuid
+  if (param !== anime.slug && anime.slug) {
+    return res.redirect(301, '/anime/' + anime.slug);
+  }
 
   // increment view count
   db.prepare('UPDATE anime SET view_count=view_count+1 WHERE id=?').run(anime.id);
@@ -152,9 +161,11 @@ router.get('/anime/:uuid', (req, res) => {
 });
 
 // ===== WATCH =====
-router.get('/watch/:animeUuid/:episodeId', (req, res) => {
+router.get('/watch/:animeSlugOrUuid/:episodeId', (req, res) => {
   const db = getDb();
-  const anime = db.prepare('SELECT * FROM anime WHERE uuid=?').get(req.params.animeUuid);
+  const param = req.params.animeSlugOrUuid;
+  let anime = db.prepare('SELECT * FROM anime WHERE slug=?').get(param);
+  if (!anime) anime = db.prepare('SELECT * FROM anime WHERE uuid=?').get(param);
   if (!anime) return res.status(404).render('pages/error', { title:'404', message:'Anime not found', user:res.locals.user, siteName: siteName() });
 
   const episode = db.prepare(`
@@ -213,6 +224,7 @@ router.get('/watch/:animeUuid/:episodeId', (req, res) => {
   res.render('pages/watch', {
     title: `${episode.title||'Episode '+episode.episode_number} - ${anime.title} - ${siteName()}`,
     anime, episode, sources, allEpisodes, allSeasons, nextEp, prevEp, resumeTime, userList, comments,
+    animeSlug: anime.slug || anime.uuid,
     siteName: siteName(), messages: req.flash()
   });
 });
@@ -256,11 +268,12 @@ router.get('/profile/:username', (req, res) => {
   const profileUser = db.prepare('SELECT * FROM users WHERE username=?').get(req.params.username);
   if (!profileUser) return res.status(404).render('pages/error', { title:'404', message:'User not found', user:res.locals.user, siteName: siteName() });
 
-  if (!profileUser.avatar) profileUser.avatar = gravatar(profileUser.email, 120);
+  if (!profileUser.avatar) profileUser.avatarUrl = gravatar(profileUser.email, 120);
+  else profileUser.avatarUrl = profileUser.avatar;
 
-  const watching = db.prepare('SELECT ual.*,a.title,a.poster,a.uuid as anime_uuid,a.year,a.genres FROM user_anime_list ual JOIN anime a ON ual.anime_id=a.id WHERE ual.user_id=? AND ual.status="watching" ORDER BY ual.updated_at DESC').all(profileUser.id);
-  const toWatch = db.prepare('SELECT ual.*,a.title,a.poster,a.uuid as anime_uuid,a.year,a.genres FROM user_anime_list ual JOIN anime a ON ual.anime_id=a.id WHERE ual.user_id=? AND ual.status="to_watch" ORDER BY ual.updated_at DESC').all(profileUser.id);
-  const watched = db.prepare('SELECT ual.*,a.title,a.poster,a.uuid as anime_uuid,a.year,a.genres FROM user_anime_list ual JOIN anime a ON ual.anime_id=a.id WHERE ual.user_id=? AND ual.status="watched" ORDER BY ual.updated_at DESC').all(profileUser.id);
+  const watching = db.prepare('SELECT ual.*,a.title,a.poster,a.uuid as anime_uuid,a.slug as anime_slug,a.year,a.genres FROM user_anime_list ual JOIN anime a ON ual.anime_id=a.id WHERE ual.user_id=? AND ual.status="watching" ORDER BY ual.updated_at DESC').all(profileUser.id);
+  const toWatch = db.prepare('SELECT ual.*,a.title,a.poster,a.uuid as anime_uuid,a.slug as anime_slug,a.year,a.genres FROM user_anime_list ual JOIN anime a ON ual.anime_id=a.id WHERE ual.user_id=? AND ual.status="to_watch" ORDER BY ual.updated_at DESC').all(profileUser.id);
+  const watched = db.prepare('SELECT ual.*,a.title,a.poster,a.uuid as anime_uuid,a.slug as anime_slug,a.year,a.genres FROM user_anime_list ual JOIN anime a ON ual.anime_id=a.id WHERE ual.user_id=? AND ual.status="watched" ORDER BY ual.updated_at DESC').all(profileUser.id);
   const collections = db.prepare('SELECT * FROM collections WHERE user_id=? AND is_public=1 ORDER BY created_at DESC').all(profileUser.id);
 
   // Activity heatmap (last 52 weeks)
@@ -327,9 +340,9 @@ router.post('/settings/password', requireAuth, (req, res) => {
 router.get('/library', requireAuth, (req, res) => {
   const db = getDb();
   const { tab='watching' } = req.query;
-  const watching = db.prepare('SELECT ual.*,a.title,a.poster,a.uuid as anime_uuid,a.year,a.genres,a.format FROM user_anime_list ual JOIN anime a ON ual.anime_id=a.id WHERE ual.user_id=? AND ual.status="watching" ORDER BY ual.updated_at DESC').all(req.session.userId);
-  const toWatch = db.prepare('SELECT ual.*,a.title,a.poster,a.uuid as anime_uuid,a.year,a.genres,a.format FROM user_anime_list ual JOIN anime a ON ual.anime_id=a.id WHERE ual.user_id=? AND ual.status="to_watch" ORDER BY ual.updated_at DESC').all(req.session.userId);
-  const watchedList = db.prepare('SELECT ual.*,a.title,a.poster,a.uuid as anime_uuid,a.year,a.genres,a.format FROM user_anime_list ual JOIN anime a ON ual.anime_id=a.id WHERE ual.user_id=? AND ual.status="watched" ORDER BY ual.updated_at DESC').all(req.session.userId);
+  const watching = db.prepare('SELECT ual.*,a.title,a.poster,a.uuid as anime_uuid,a.slug as anime_slug,a.year,a.genres,a.format FROM user_anime_list ual JOIN anime a ON ual.anime_id=a.id WHERE ual.user_id=? AND ual.status="watching" ORDER BY ual.updated_at DESC').all(req.session.userId);
+  const toWatch = db.prepare('SELECT ual.*,a.title,a.poster,a.uuid as anime_uuid,a.slug as anime_slug,a.year,a.genres,a.format FROM user_anime_list ual JOIN anime a ON ual.anime_id=a.id WHERE ual.user_id=? AND ual.status="to_watch" ORDER BY ual.updated_at DESC').all(req.session.userId);
+  const watchedList = db.prepare('SELECT ual.*,a.title,a.poster,a.uuid as anime_uuid,a.slug as anime_slug,a.year,a.genres,a.format FROM user_anime_list ual JOIN anime a ON ual.anime_id=a.id WHERE ual.user_id=? AND ual.status="watched" ORDER BY ual.updated_at DESC').all(req.session.userId);
   const history = db.prepare(`SELECT wh.*,a.title,a.poster,a.uuid as anime_uuid,e.episode_number,e.title as ep_title,s.season_number FROM watch_history wh JOIN anime a ON wh.anime_id=a.id JOIN episodes e ON wh.episode_id=e.id JOIN seasons s ON e.season_id=s.id WHERE wh.user_id=? ORDER BY wh.watched_at DESC LIMIT 50`).all(req.session.userId);
 
   // Recommendations based on watch history genres
@@ -389,18 +402,28 @@ router.post('/api/progress', (req, res) => {
 });
 
 router.post('/api/list', (req, res) => {
-  if (!req.session.userId) return res.json({ ok: false, error: 'Not logged in' });
+  if (!req.session.userId) {
+    if (req.headers['x-requested-with'] === 'fetch' || req.headers['content-type']?.includes('json')) {
+      return res.json({ ok: false, error: 'Not logged in' });
+    }
+    return res.redirect('/auth/login');
+  }
   const { animeUuid, status } = req.body;
   const db = getDb();
   const anime = db.prepare('SELECT id FROM anime WHERE uuid=?').get(animeUuid);
-  if (!anime) return res.json({ ok: false });
+  if (!anime) {
+    if (req.headers['content-type']?.includes('json')) return res.json({ ok: false });
+    return res.redirect('back');
+  }
   const existing = db.prepare('SELECT id FROM user_anime_list WHERE user_id=? AND anime_id=?').get(req.session.userId, anime.id);
   if (existing) {
     db.prepare('UPDATE user_anime_list SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(status, existing.id);
   } else {
     db.prepare('INSERT INTO user_anime_list (user_id,anime_id,status) VALUES (?,?,?)').run(req.session.userId, anime.id, status);
   }
-  res.json({ ok: true });
+  // JSON fetch gets JSON, form POST gets redirect back
+  if (req.headers['content-type']?.includes('json')) return res.json({ ok: true });
+  res.redirect('back');
 });
 
 router.post('/api/comment', requireAuth, (req, res) => {

@@ -241,6 +241,8 @@ function initDb() {
     "ALTER TABLE anime ADD COLUMN hero_media_type TEXT DEFAULT 'image'",
     "ALTER TABLE anime ADD COLUMN view_count INTEGER DEFAULT 0",
     "ALTER TABLE anime ADD COLUMN mal_id TEXT DEFAULT ''",
+    "ALTER TABLE anime ADD COLUMN slug TEXT DEFAULT ''",
+    "ALTER TABLE anime ADD COLUMN site_name_color TEXT DEFAULT ''",
     "ALTER TABLE users ADD COLUMN bio TEXT DEFAULT ''",
     "ALTER TABLE users ADD COLUMN watch_streak INTEGER DEFAULT 0",
     "ALTER TABLE users ADD COLUMN last_watch_date TEXT DEFAULT ''",
@@ -304,9 +306,34 @@ function initDb() {
 
   // Auto no_seasons
   db.prepare("UPDATE anime SET no_seasons=1 WHERE format IN ('Movie','OVA','ONA','Special') AND no_seasons=0").run();
+  
+  // Add site_name_color setting
+  db.prepare("INSERT OR IGNORE INTO site_settings (key, value) VALUES ('site_name_color', '#ffffff')").run();
+
+  // Auto-generate slugs for anime that don't have one
+  const animeWithoutSlug = db.prepare("SELECT id, title, title_english FROM anime WHERE slug IS NULL OR slug = ''").all();
+  const slugStmt = db.prepare("UPDATE anime SET slug=? WHERE id=?");
+  const existingSlugs = new Set(db.prepare("SELECT slug FROM anime WHERE slug != ''").all().map(r => r.slug));
+  for (const a of animeWithoutSlug) {
+    const base = makeSlug(a.title_english || a.title);
+    let slug = base; let i = 2;
+    while (existingSlugs.has(slug)) { slug = base + '-' + i++; }
+    existingSlugs.add(slug);
+    slugStmt.run(slug, a.id);
+  }
 
   console.log('✅ AniSaw database ready');
   return db;
+}
+
+function makeSlug(title) {
+  return (title || 'anime')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .substring(0, 100) || 'anime';
 }
 
 function systemLog(db, level, message, data = '') {
@@ -328,4 +355,4 @@ function setSetting(key, value) {
   db.prepare('INSERT OR REPLACE INTO site_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)').run(key, value);
 }
 
-module.exports = { getDb, initDb, systemLog, getSetting, setSetting };
+module.exports = { getDb, initDb, systemLog, getSetting, setSetting, makeSlug };

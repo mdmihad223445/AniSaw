@@ -26,7 +26,7 @@
       data-episode-id="<%= episode.id %>"
       data-season-id="<%= episode.season_id %>"
       data-resume-time="<%= resumeTime %>"
-      data-next-url="<%= nextEp ? `/watch/${anime.uuid}/${nextEp.id}` : '' %>">
+      data-next-url="<%= nextEp ? `/watch/${typeof animeSlug !== 'undefined' ? animeSlug : anime.uuid}/${nextEp.id}` : '' %>">
 
       <% if (!sources.length) { %>
       <div class="player-placeholder">
@@ -156,8 +156,8 @@
         <% if (episode.title) { %> · <%= episode.title %><% } %>
       </p>
       <div class="watch-nav">
-        <% if (prevEp) { %><a href="/watch/<%= anime.uuid %>/<%= prevEp.id %>" class="btn-ep-nav">← Previous</a><% } %>
-        <% if (nextEp) { %><a href="/watch/<%= anime.uuid %>/<%= nextEp.id %>" class="btn-ep-nav primary">Next Episode →</a><% } %>
+        <% if (prevEp) { %><a href="/watch/<%= typeof animeSlug !== 'undefined' ? animeSlug : anime.uuid %>/<%= prevEp.id %>" class="btn-ep-nav">← Previous</a><% } %>
+        <% if (nextEp) { %><a href="/watch/<%= typeof animeSlug !== 'undefined' ? animeSlug : anime.uuid %>/<%= nextEp.id %>" class="btn-ep-nav primary">Next Episode →</a><% } %>
       </div>
       <% if (episode.description) { %><p style="font-size:13px;color:var(--text2);line-height:1.7"><%= episode.description %></p><% } %>
     </div>
@@ -195,7 +195,7 @@
   <div class="watch-sidebar">
     <div class="sidebar-header">
       <h3>Episodes</h3>
-      <a href="/anime/<%= anime.uuid %>" class="sidebar-anime-link">
+      <a href="/anime/<%= typeof animeSlug !== 'undefined' ? animeSlug : anime.uuid %>" class="sidebar-anime-link">
         <img src="<%= anime.poster||'/img/no-poster.jpg' %>" alt="" onerror="this.src='/img/no-poster.jpg'">
         <span><%= anime.title %></span>
       </a>
@@ -219,7 +219,7 @@
         <% if (ep.season_number !== curSeason) { curSeason = ep.season_number; %>
         <div class="ep-season-divider" data-season="<%= ep.season_number %>">Season <%= ep.season_number %></div>
         <% } %>
-        <a href="/watch/<%= anime.uuid %>/<%= ep.id %>"
+        <a href="/watch/<%= typeof animeSlug !== 'undefined' ? animeSlug : anime.uuid %>/<%= ep.id %>"
            class="ep-sidebar-item <%= ep.id === episode.id ? 'current' : '' %>"
            data-season="<%= ep.season_number %>"
            id="ep-item-<%= ep.id %>">

@@ -1,71 +1,144 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI Assistant</title><link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Cinzel:wght@400;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="/css/admin.css"></head>
-<body class="admin-body"><div class="admin-layout"><%- include('./sidebar') %><div class="admin-main"><%- include('./topbar',{pageTitle:'AI Assistant'}) %><div class="admin-content">
-<div class="panels-grid">
-  <div>
-    <div class="admin-panel">
-      <div class="panel-title">🤖 AI Anime Assistant</div>
-      <p style="font-size:12px;color:var(--text2);margin-bottom:16px">Your private AI assistant with full knowledge of your platform's content. Ask for anime recommendations to add, genre analysis, trend insights — only admins can see this.</p>
-      <div class="ai-chat-wrap">
-        <div class="ai-messages" id="ai-messages">
-          <div class="ai-msg assistant">👋 Hello! I'm your AniSaw AI assistant. I can see your platform has <strong><%= animeCount %></strong> anime and <strong><%= userCount %></strong> users. Ask me what to add next, genre gaps, trending anime, or anything anime-related!</div>
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Assistant</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/admin.css">
+<style>
+.ai-chat{display:flex;flex-direction:column;height:500px;background:var(--bg3);border:1px solid var(--border);border-radius:12px;overflow:hidden;}
+.ai-messages{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px;}
+.ai-msg{max-width:85%;padding:10px 14px;border-radius:10px;font-size:13px;line-height:1.6;word-break:break-word;}
+.ai-msg.user{align-self:flex-end;background:var(--accent);color:#fff;border-radius:10px 10px 2px 10px;}
+.ai-msg.ai{align-self:flex-start;background:var(--bg4);color:var(--text);border-radius:10px 10px 10px 2px;}
+.ai-msg.ai .thinking{color:var(--text3);font-style:italic;font-size:12px;}
+.ai-input-bar{display:flex;gap:8px;padding:12px;border-top:1px solid var(--border);background:var(--bg2);}
+.ai-input-bar input{flex:1;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:10px 14px;color:var(--text);font-size:13px;outline:none;}
+.ai-input-bar input:focus{border-color:var(--accent);}
+.ai-input-bar button{padding:10px 18px;background:var(--accent);color:#fff;border:none;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;}
+.ai-input-bar button:disabled{opacity:0.5;cursor:not-allowed;}
+.ai-setting-note{font-size:12px;color:var(--text3);margin-top:6px;}
+.prompt-chip{display:inline-block;padding:5px 12px;background:var(--bg3);border:1px solid var(--border2);border-radius:20px;font-size:12px;color:var(--text2);cursor:pointer;margin:3px;transition:all .15s;}
+.prompt-chip:hover{background:var(--bg4);color:var(--text);border-color:var(--accent);}
+</style>
+</head>
+<body>
+<div class="admin-layout">
+  <%- include('./sidebar') %>
+  <div class="admin-main">
+    <%- include('./topbar', { title: 'AI Assistant' }) %>
+    <div class="admin-content">
+
+      <div class="admin-panels-2">
+        <!-- Chat Panel -->
+        <div style="grid-column:1/-1">
+          <div class="admin-panel" style="padding:0;overflow:hidden">
+            <div style="padding:16px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between">
+              <h3 style="margin:0">🤖 AI Anime Assistant</h3>
+              <div style="font-size:12px;color:var(--text3)">Knows your anime catalog · <%= animeCount %> anime · <%= userCount %> users</div>
+            </div>
+            <div class="ai-chat">
+              <div class="ai-messages" id="ai-messages">
+                <div class="ai-msg ai">👋 Hello! I'm your AniSaw AI assistant. I can help you manage your anime catalog, suggest what to add, find missing episodes, and answer questions about your site.<br><br>
+                ⚠️ <strong>Setup needed:</strong> Go to <strong>AI Settings</strong> below and add your Anthropic API key to enable AI features.</div>
+              </div>
+              <div class="ai-input-bar">
+                <input type="text" id="ai-input" placeholder="Ask anything about your anime catalog..." onkeydown="if(event.key==='Enter')sendAI()">
+                <button onclick="sendAI()" id="ai-send-btn">Send</button>
+              </div>
+            </div>
+
+            <!-- Suggested prompts -->
+            <div style="padding:12px 16px;border-top:1px solid var(--border);background:var(--bg2)">
+              <div style="font-size:11px;color:var(--text3);margin-bottom:6px;font-weight:600;text-transform:uppercase;letter-spacing:.05em">Quick prompts</div>
+              <div>
+                <span class="prompt-chip" onclick="askPrompt('What anime should I add to my site?')">What anime should I add?</span>
+                <span class="prompt-chip" onclick="askPrompt('Which anime are missing episodes or have incomplete data?')">Find incomplete anime</span>
+                <span class="prompt-chip" onclick="askPrompt('What are the most popular anime genres right now in 2025?')">Trending genres</span>
+                <span class="prompt-chip" onclick="askPrompt('Suggest 10 must-have anime for a streaming site')">Must-have anime list</span>
+                <span class="prompt-chip" onclick="askPrompt('How many anime do I have and what formats?')">Catalog summary</span>
+              </div>
+            </div>
+          </div>
         </div>
-        <div class="ai-input-row">
-          <input type="text" id="ai-input" placeholder="Ask me about anime, what to add next..." onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendAI();}">
-          <button class="btn btn-primary" onclick="sendAI()">Send</button>
+
+        <!-- AI Settings -->
+        <div class="admin-panel">
+          <h3>⚙️ AI Settings</h3>
+          <form action="/admin/ai/settings" method="POST">
+            <div class="form-group">
+              <label>Anthropic API Key <span class="hint">(required for AI features)</span></label>
+              <div class="input-wrap" style="position:relative">
+                <input type="password" name="ai_api_key" id="ai-key-input"
+                  value="<%= settings && settings.ai_api_key ? '••••••••' + (settings.ai_api_key.slice(-4)||'') : '' %>"
+                  placeholder="sk-ant-api03-...">
+                <button type="button" onclick="toggleKeyView()" class="pw-toggle" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);color:var(--text3)">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+              </div>
+              <p class="ai-setting-note">Get your key from <a href="https://console.anthropic.com" target="_blank" style="color:var(--accent)">console.anthropic.com</a>. Used only for AI chat.</p>
+            </div>
+            <button type="submit" class="btn btn-primary">Save API Key</button>
+          </form>
         </div>
-      </div>
-    </div>
-  </div>
-  <div>
-    <div class="admin-panel">
-      <div class="panel-title">📊 Quick Stats</div>
-      <div style="display:flex;flex-direction:column;gap:10px">
-        <div style="background:var(--surface2);border-radius:8px;padding:14px">
-          <div style="font-size:22px;font-weight:800"><%= animeCount %></div>
-          <div style="font-size:11px;color:var(--text3)">Anime on platform</div>
+
+        <!-- Stats -->
+        <div class="admin-panel">
+          <h3>📊 Catalog Stats</h3>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="stat-card"><div class="stat-icon">🎌</div><div><div class="stat-num"><%= animeCount %></div><div class="stat-label">Anime</div></div></div>
+            <div class="stat-card"><div class="stat-icon">👥</div><div><div class="stat-num"><%= userCount %></div><div class="stat-label">Users</div></div></div>
+          </div>
         </div>
-        <div style="background:var(--surface2);border-radius:8px;padding:14px">
-          <div style="font-size:22px;font-weight:800"><%= userCount %></div>
-          <div style="font-size:11px;color:var(--text3)">Registered users</div>
-        </div>
-      </div>
-    </div>
-    <div class="admin-panel">
-      <div class="panel-title">💡 Suggested Prompts</div>
-      <div style="display:flex;flex-direction:column;gap:6px">
-        <% ['What popular anime should I add?','What genres are missing from my catalog?','Suggest 5 classic anime to add','What anime is trending in 2025?','Analyze my catalog for gaps'].forEach(p=>{ %>
-        <button class="btn btn-secondary btn-sm" style="text-align:left;justify-content:flex-start" onclick="setPrompt('<%= p %>')"><%= p %></button>
-        <% }) %>
       </div>
     </div>
   </div>
 </div>
-</div></div></div>
 <script src="/js/admin.js"></script>
 <script>
-let chatHistory = [];
-function setPrompt(p){document.getElementById('ai-input').value=p;document.getElementById('ai-input').focus();}
-async function sendAI(){
-  const input=document.getElementById('ai-input');
-  const msg=input.value.trim();if(!msg)return;
-  input.value='';
-  const msgs=document.getElementById('ai-messages');
-  msgs.innerHTML+=`<div class="ai-msg user">${msg}</div>`;
-  msgs.innerHTML+=`<div class="ai-msg assistant thinking" id="ai-thinking">⏳ Thinking...</div>`;
-  msgs.scrollTop=msgs.scrollHeight;
-  chatHistory.push({role:'user',content:msg});
-  try{
-    const r=await fetch('/admin/ai/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:msg,history:chatHistory.slice(-8)})});
-    const d=await r.json();
-    document.getElementById('ai-thinking')?.remove();
-    const reply=d.reply||'No response';
-    msgs.innerHTML+=`<div class="ai-msg assistant">${reply.replace(/\n/g,'<br>')}</div>`;
-    chatHistory.push({role:'assistant',content:reply});
-  }catch(e){
-    document.getElementById('ai-thinking')?.remove();
-    msgs.innerHTML+=`<div class="ai-msg assistant">❌ Error connecting to AI.</div>`;
+async function sendAI() {
+  const input = document.getElementById('ai-input');
+  const msg = input.value.trim();
+  if (!msg) return;
+  addMsg(msg, 'user');
+  input.value = '';
+  document.getElementById('ai-send-btn').disabled = true;
+
+  const thinking = addMsg('⏳ Thinking...', 'ai');
+  thinking.classList.add('thinking');
+
+  try {
+    const res = await fetch('/admin/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: msg })
+    });
+    const data = await res.json();
+    thinking.remove();
+    addMsg(data.reply || 'Sorry, I could not get a response. Please check your API key in AI Settings.', 'ai');
+  } catch(e) {
+    thinking.remove();
+    addMsg('❌ Error: ' + e.message, 'ai');
   }
-  msgs.scrollTop=msgs.scrollHeight;
+  document.getElementById('ai-send-btn').disabled = false;
+}
+
+function addMsg(text, role) {
+  const list = document.getElementById('ai-messages');
+  const div = document.createElement('div');
+  div.className = 'ai-msg ' + role;
+  div.innerHTML = text.replace(/\n/g, '<br>');
+  list.appendChild(div);
+  list.scrollTop = list.scrollHeight;
+  return div;
+}
+
+function askPrompt(text) {
+  document.getElementById('ai-input').value = text;
+  sendAI();
+}
+
+function toggleKeyView() {
+  const inp = document.getElementById('ai-key-input');
+  inp.type = inp.type === 'password' ? 'text' : 'password';
 }
 </script>
 </body></html>

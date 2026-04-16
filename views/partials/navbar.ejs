@@ -4,7 +4,7 @@
       <% if (typeof siteLogo !== 'undefined' && siteLogo) { %>
         <img src="<%= siteLogo %>" alt="<%= siteName %>" style="height:28px;object-fit:contain">
       <% } %>
-      <span class="nav-logo-text"><%= typeof siteName !== 'undefined' ? siteName : 'AniSaw' %></span>
+      <span class="nav-logo-text" style="color:<%= typeof siteNameColor !== 'undefined' && siteNameColor ? siteNameColor : '#ffffff' %>"><%= typeof siteName !== 'undefined' ? siteName : 'AniSaw' %></span>
     </a>
     <ul class="nav-links">
       <li><a href="/" class="<%= currentPath==='/'?'active':'' %>">Home</a></li>
