@@ -559,53 +559,183 @@ router.post('/ai/chat', async (req, res) => {
 
   const apiKey = getSetting('ai_api_key');
   if (!apiKey) {
-    return res.json({ reply: '⚠️ No API key configured. Go to AI Settings and add your Anthropic API key.' });
+    return res.json({ reply: '⚠️ No API key configured. Go to AI Settings below and add your Gemini API key (free at aistudio.google.com).' });
   }
 
   const db = getDb();
-  // Build context about the site
-  const animeList = db.prepare('SELECT title, format, status, year, genres FROM anime ORDER BY created_at DESC LIMIT 50').all()
-    .map(a => `${a.title} (${a.format}, ${a.year||'?'}, ${a.status})`).join(', ');
+  const animeList = db.prepare('SELECT title, format, status, year FROM anime ORDER BY created_at DESC LIMIT 60').all()
+    .map(a => `${a.title} (${a.format}, ${a.year||'?'}, ${a.status})`).join('; ');
   const stats = {
     anime: db.prepare('SELECT COUNT(*) as c FROM anime').get().c,
     episodes: db.prepare('SELECT COUNT(*) as c FROM episodes').get().c,
     users: db.prepare('SELECT COUNT(*) as c FROM users').get().c,
   };
 
-  const systemPrompt = `You are an AI assistant for AniSaw, an anime streaming website admin panel.
+  const prompt = `You are an AI assistant for AniSaw, an anime streaming website admin panel.
 Site stats: ${stats.anime} anime, ${stats.episodes} episodes, ${stats.users} users.
-Current anime catalog (latest 50): ${animeList || 'No anime yet'}.
-Help the admin manage their anime catalog, suggest additions, find issues, and answer questions.
-Be concise and helpful. Format lists nicely.`;
+Current catalog: ${animeList || 'No anime yet'}.
+Help the admin: suggest anime to add, find issues, answer questions about anime. Be concise.
+
+Admin question: ${message}`;
 
   try {
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01'
-      },
-      body: JSON.stringify({
-        model: 'claude-haiku-4-5-20251001',
-        max_tokens: 1024,
-        system: systemPrompt,
-        messages: [{ role: 'user', content: message }]
-      })
-    });
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { maxOutputTokens: 1024, temperature: 0.7 }
+        })
+      }
+    );
 
     if (!response.ok) {
-      const err = await response.text();
-      return res.json({ reply: `API error: ${response.status}. Check your API key.` });
+      const err = await response.json().catch(() => ({}));
+      const msg = err?.error?.message || `HTTP ${response.status}`;
+      return res.json({ reply: `❌ Gemini API error: ${msg}\n\nCheck your API key at aistudio.google.com` });
     }
 
     const data = await response.json();
-    const reply = data.content?.[0]?.text || 'No response received.';
-    systemLog(db, 'info', 'AI chat query: ' + message.substring(0, 50));
+    const reply = data.candidates?.[0]?.content?.parts?.[0]?.text || 'No response from Gemini.';
+    systemLog(db, 'info', 'AI chat: ' + message.substring(0, 50));
     res.json({ reply });
   } catch(e) {
-    res.json({ reply: 'Error connecting to AI: ' + e.message });
+    res.json({ reply: '❌ Network error: ' + e.message });
   }
 });
 
 module.exports = router;
+
+// ===== BULK IMPORT =====
+router.get('/bulk-import', (req, res) => {
+  res.render('admin/bulk-import', { title: 'Bulk Import', messages: req.flash() });
+});
+
+router.post('/bulk-import/fetch', async (req, res) => {
+  const { mal_ids } = req.body;
+  if (!mal_ids) return res.json({ error: 'No IDs provided' });
+  const ids = mal_ids.split(/[\n,\s]+/).map(s=>s.trim()).filter(s=>s && /^\d+$/.test(s));
+  if (!ids.length) return res.json({ error: 'No valid IDs found' });
+  
+  const results = [];
+  for (const id of ids.slice(0, 20)) {
+    try {
+      const r = await fetch(`https://api.jikan.moe/v4/anime/${id}`);
+      if (!r.ok) { results.push({ id, error: 'Not found' }); continue; }
+      const data = await r.json();
+      const anime = data.data;
+      results.push({
+        id, mal_id: id,
+        title: anime.title_english || anime.title,
+        title_japanese: anime.title_japanese || '',
+        title_english: anime.title_english || anime.title,
+        synopsis: (anime.synopsis||'').replace(/\[Written.*?\]/g,'').trim(),
+        year: anime.year || (anime.aired?.prop?.from?.year) || null,
+        season: anime.season ? (anime.season.charAt(0).toUpperCase() + anime.season.slice(1)) : '',
+        format: anime.type === 'TV' ? 'TV' : anime.type === 'Movie' ? 'Movie' : anime.type || 'TV',
+        status: anime.status === 'Currently Airing' ? 'Ongoing' : anime.status === 'Finished Airing' ? 'Finished' : 'Upcoming',
+        studio: anime.studios?.[0]?.name || '',
+        genres: JSON.stringify((anime.genres||[]).map(g=>g.name)),
+        poster: anime.images?.jpg?.large_image_url || '',
+        banner: anime.images?.jpg?.large_image_url || '',
+        rating: anime.score || 0,
+        total_episodes: anime.episodes || 0,
+      });
+    } catch(e) {
+      results.push({ id, error: e.message });
+    }
+    await new Promise(r => setTimeout(r, 400)); // rate limit
+  }
+  res.json({ results });
+});
+
+router.post('/bulk-import/save', (req, res) => {
+  const { anime_data } = req.body;
+  if (!anime_data) return res.json({ error: 'No data' });
+  const db = getDb();
+  const { v4: uuidv4 } = require('uuid');
+  let imported = 0, skipped = 0;
+  
+  const items = Array.isArray(anime_data) ? anime_data : JSON.parse(anime_data);
+  for (const a of items) {
+    if (!a.title) continue;
+    const existing = a.mal_id ? db.prepare('SELECT id FROM anime WHERE mal_id=?').get(String(a.mal_id)) : null;
+    if (existing) { skipped++; continue; }
+    
+    const base = makeSlug(a.title_english || a.title);
+    let slug = base, si = 2;
+    const slugSet = new Set(db.prepare("SELECT slug FROM anime WHERE slug!=''").all().map(r=>r.slug));
+    while (slugSet.has(slug)) { slug = base + '-' + si++; }
+    
+    const noSeasons = ['Movie','OVA','ONA','Special'].includes(a.format) ? 1 : 0;
+    try {
+      const result = db.prepare(`INSERT INTO anime (uuid,slug,title,title_japanese,title_english,synopsis,poster,banner,year,season,status,format,studio,genres,mal_id,rating,total_episodes,no_seasons)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(uuidv4(), slug, a.title, a.title_japanese||'', a.title_english||a.title, a.synopsis||'', a.poster||'', a.banner||'', a.year||null, a.season||'', a.status||'Ongoing', a.format||'TV', a.studio||'', a.genres||'[]', String(a.mal_id||''), a.rating||0, a.total_episodes||0, noSeasons);
+      if (noSeasons) {
+        db.prepare('INSERT INTO seasons (anime_id,season_number,title) VALUES (?,1,?)').run(result.lastInsertRowid, a.format||'Episodes');
+      }
+      imported++;
+    } catch(e) { skipped++; }
+  }
+  systemLog(db, 'info', `Bulk import: ${imported} imported, ${skipped} skipped`);
+  res.json({ imported, skipped });
+});
+
+// ===== BROKEN LINK DETECTOR =====
+router.get('/broken-links', (req, res) => {
+  const db = getDb();
+  const sources = db.prepare(`
+    SELECT es.*, e.episode_number, e.title as ep_title, s.season_number, s.anime_id,
+           a.title as anime_title, a.uuid as anime_uuid, a.slug as anime_slug
+    FROM episode_sources es
+    JOIN episodes e ON es.episode_id = e.id
+    JOIN seasons s ON e.season_id = s.id
+    JOIN anime a ON s.anime_id = a.id
+    WHERE es.is_broken = 1
+    ORDER BY a.title, s.season_number, e.episode_number
+  `).all();
+  const total = db.prepare('SELECT COUNT(*) as c FROM episode_sources').get().c;
+  res.render('admin/broken-links', { title: 'Broken Links', sources, total, messages: req.flash() });
+});
+
+router.post('/broken-links/scan', async (req, res) => {
+  const db = getDb();
+  const sources = db.prepare("SELECT id, video_url, is_embed FROM episode_sources WHERE is_embed=0 LIMIT 50").all();
+  let checked = 0, broken = 0;
+  
+  for (const src of sources) {
+    try {
+      const url = src.video_url;
+      if (!url || url.startsWith('/uploads/')) {
+        // Local file - check if it exists
+        const fs = require('fs');
+        const filepath = require('path').join(__dirname, '../../public', url);
+        const exists = fs.existsSync(filepath);
+        db.prepare('UPDATE episode_sources SET is_broken=?,last_checked=CURRENT_TIMESTAMP WHERE id=?').run(exists?0:1, src.id);
+        if (!exists) broken++;
+      } else {
+        const r = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(5000) });
+        const isBroken = r.status >= 400 ? 1 : 0;
+        db.prepare('UPDATE episode_sources SET is_broken=?,last_checked=CURRENT_TIMESTAMP WHERE id=?').run(isBroken, src.id);
+        if (isBroken) broken++;
+      }
+      checked++;
+    } catch(e) {
+      db.prepare('UPDATE episode_sources SET is_broken=1,last_checked=CURRENT_TIMESTAMP WHERE id=?').run(src.id);
+      broken++;
+      checked++;
+    }
+    await new Promise(r => setTimeout(r, 100));
+  }
+  systemLog(db, 'info', `Link scan: ${checked} checked, ${broken} broken`);
+  res.json({ checked, broken });
+});
+
+router.post('/broken-links/:id/fix', (req, res) => {
+  getDb().prepare('UPDATE episode_sources SET is_broken=0 WHERE id=?').run(req.params.id);
+  res.json({ ok: true });
+});
+

@@ -305,5 +305,52 @@ function seekToTime(secs) {
 // Scroll current episode into view
 const currentEp = document.getElementById('ep-item-<%= episode.id %>');
 if (currentEp) setTimeout(() => currentEp.scrollIntoView({ block: 'center', behavior: 'smooth' }), 500);
+
+// ===== WATCH PARTY SYNC =====
+const partyCode = new URLSearchParams(location.search).get('party');
+let partyRole = 'guest', partySyncInterval = null;
+
+if (partyCode) {
+  // Show party UI
+  const partyBar = document.createElement('div');
+  partyBar.id = 'party-bar';
+  partyBar.style.cssText = 'background:rgba(59,130,246,.15);border-bottom:1px solid rgba(59,130,246,.3);padding:8px 20px;display:flex;align-items:center;gap:12px;font-size:13px;color:#93c5fd';
+  partyBar.innerHTML = `🎬 <strong>Watch Party</strong> · Room: <code style="background:rgba(59,130,246,.2);padding:2px 8px;border-radius:4px;font-family:monospace">${partyCode}</code> <span id="party-status"></span> <button onclick="leaveParty()" style="margin-left:auto;background:rgba(239,68,68,.2);border:1px solid rgba(239,68,68,.3);color:#f87171;border-radius:6px;padding:3px 10px;font-size:11px;cursor:pointer">Leave</button>`;
+  document.querySelector('.watch-layout')?.before(partyBar);
+
+  // Check if host
+  fetch('/api/party/'+partyCode).then(r=>r.json()).then(d => {
+    if (!d.ok) { document.getElementById('party-status').textContent = '(expired)'; return; }
+    const isHost = d.party.host_id == <%= user ? user.id : 0 %>;
+    partyRole = isHost ? 'host' : 'guest';
+    document.getElementById('party-status').textContent = isHost ? '(You are host)' : '(Guest - syncing)';
+    
+    if (partyRole === 'guest') {
+      // Poll for sync every 2 seconds
+      partySyncInterval = setInterval(async () => {
+        const sr = await fetch('/api/party/'+partyCode);
+        const sd = await sr.json();
+        if (!sd.ok || !sd.party.is_active) { clearInterval(partySyncInterval); return; }
+        const diff = Math.abs(video.currentTime - sd.party.current_time);
+        if (diff > 2) video.currentTime = sd.party.current_time;
+        if (sd.party.is_playing && video.paused) video.play().catch(()=>{});
+        if (!sd.party.is_playing && !video.paused) video.pause();
+      }, 2000);
+    } else {
+      // Host broadcasts state every 3 seconds
+      partySyncInterval = setInterval(() => {
+        fetch('/api/party/'+partyCode+'/sync', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ currentTime: video.currentTime, isPlaying: !video.paused }) }).catch(()=>{});
+      }, 3000);
+    }
+  }).catch(()=>{});
+}
+
+function leaveParty() {
+  clearInterval(partySyncInterval);
+  const url = new URL(location.href);
+  url.searchParams.delete('party');
+  location.href = url.toString();
+}
+
 </script>
 </body></html>

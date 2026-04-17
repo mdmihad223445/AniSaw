@@ -1,0 +1,64 @@
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Broken Links</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/admin.css">
+</head>
+<body>
+<div class="admin-layout">
+  <%- include('./sidebar') %>
+  <div class="admin-main">
+    <%- include('./topbar', { title: 'Broken Link Detector' }) %>
+    <div class="admin-content">
+      <div class="admin-panel">
+        <div class="panel-header">
+          <div>
+            <h3>🔗 Video Link Health Check</h3>
+            <p style="font-size:12px;color:var(--text3);margin-top:4px">Total sources: <%= total %> · Broken: <strong style="color:#ef4444"><%= sources.length %></strong></p>
+          </div>
+          <button onclick="runScan()" class="btn btn-primary" id="scan-btn">🔍 Scan Now (first 50)</button>
+        </div>
+        <div id="scan-status" style="font-size:13px;color:var(--text2);margin-bottom:12px"></div>
+        <% if (!sources.length) { %>
+        <div class="admin-empty">✅ No broken links detected! Run a scan to check.</div>
+        <% } else { %>
+        <div class="admin-table-wrap"><table class="admin-table">
+          <thead><tr><th>Anime</th><th>Season/Episode</th><th>Language</th><th>URL</th><th>Actions</th></tr></thead>
+          <tbody>
+            <% for(const s of sources){ %>
+            <tr>
+              <td><a href="/anime/<%= s.anime_slug||s.anime_uuid %>" target="_blank" style="color:var(--accent)"><%= s.anime_title %></a></td>
+              <td style="font-size:12px">S<%= s.season_number %>E<%= s.episode_number %><% if(s.ep_title){%> · <%= s.ep_title %><%}%></td>
+              <td><span class="badge badge-yellow"><%= s.language %></span></td>
+              <td style="font-size:11px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a href="<%= s.video_url %>" target="_blank" style="color:var(--accent-red)"><%= s.video_url %></a></td>
+              <td>
+                <button onclick="markFixed(<%= s.id %>)" class="btn btn-success btn-xs">✓ Fixed</button>
+              </td>
+            </tr>
+            <% } %>
+          </tbody>
+        </table></div>
+        <% } %>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="/js/admin.js"></script>
+<script>
+async function runScan() {
+  const btn = document.getElementById('scan-btn');
+  const status = document.getElementById('scan-status');
+  btn.textContent = '⏳ Scanning...'; btn.disabled = true;
+  status.textContent = 'Checking links... this may take a moment.';
+  const r = await fetch('/admin/broken-links/scan', { method:'POST' });
+  const d = await r.json();
+  btn.textContent = '🔍 Scan Now'; btn.disabled = false;
+  status.textContent = `Scan complete: ${d.checked} checked, ${d.broken} broken found.`;
+  if (d.broken > 0 || d.checked > 0) setTimeout(() => location.reload(), 1500);
+}
+async function markFixed(id) {
+  await fetch('/admin/broken-links/'+id+'/fix', { method:'POST' });
+  location.reload();
+}
+</script>
+</body></html>

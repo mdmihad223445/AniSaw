@@ -72,9 +72,23 @@ app.use((req, res, next) => {
   next();
 });
 
+// Service Worker route
+app.get('/sw.js', (req, res) => {
+  res.setHeader('Content-Type', 'application/javascript');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(require('path').join(__dirname, '../public/sw.js'));
+});
+
+// SEO files
+app.get('/robots.txt', (req, res) => {
+  res.setHeader('Content-Type', 'text/plain');
+  res.send(`User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api\nSitemap: ${req.protocol}://${req.get('host')}/sitemap.xml`);
+});
+
 // Routes
 app.use('/', require('./routes/index'));
 app.use('/', require('./routes/api'));
+app.use('/', require('./routes/features'));
 app.use('/auth', require('./routes/auth'));
 app.use('/admin', require('./routes/admin'));
 

@@ -47,11 +47,32 @@ router.get('/', (req, res) => {
 
   const ogDesc = getSetting('site_tagline') || 'Watch anime online free';
   const siteNameColor = getSetting('site_name_color') || '#ffffff';
+  // AI-based recommendations (genre analysis)
+  let aiRecommendations = [];
+  if (req.session.userId) {
+    try {
+      const db2 = getDb();
+      const history = db2.prepare('SELECT a.genres, ual.status FROM user_anime_list ual JOIN anime a ON ual.anime_id=a.id WHERE ual.user_id=?').all(req.session.userId);
+      const genreScore = {};
+      for (const h of history) {
+        const genres = parseJSON(h.genres);
+        const w = h.status==='watched'?3:h.status==='watching'?2:1;
+        for (const g of genres) genreScore[g]=(genreScore[g]||0)+w;
+      }
+      const topGenre = Object.entries(genreScore).sort((a,b)=>b[1]-a[1])[0]?.[0];
+      if (topGenre) {
+        const watchedIds = db2.prepare('SELECT anime_id FROM user_anime_list WHERE user_id=?').all(req.session.userId).map(r=>r.anime_id);
+        const placeholders = watchedIds.length ? watchedIds.join(',') : '0';
+        aiRecommendations = db2.prepare(`SELECT * FROM anime WHERE genres LIKE ? AND id NOT IN (${placeholders}) ORDER BY view_count DESC, rating DESC LIMIT 6`).all(`%${topGenre}%`);
+      }
+    } catch(e) {}
+  }
+
   res.render('pages/home', {
     title: `${siteName()} - Watch Anime Online`,
     ogDesc, siteNameColor,
     heroAnime, heroMediaUrl, heroMediaType,
-    continueWatching, special, collections, trending, popular,
+    continueWatching, special, collections, trending, popular, aiRecommendations,
     messages: req.flash()
   });
 });
@@ -397,6 +418,20 @@ router.post('/api/progress', (req, res) => {
   const minutesWatched = Math.floor((duration||0) / 60);
   db.prepare('INSERT INTO watch_activity (user_id,watch_date,minutes_watched) VALUES (?,?,?) ON CONFLICT(user_id,watch_date) DO UPDATE SET minutes_watched=minutes_watched+?').run(req.session.userId, today, minutesWatched, minutesWatched);
   db.prepare('UPDATE users SET total_watch_time=total_watch_time+? WHERE id=?').run(Math.floor(watchTime), req.session.userId);
+  // Update watch streak
+  try {
+    const userStreak = db.prepare('SELECT watch_streak, longest_streak, last_watch_date FROM users WHERE id=?').get(req.session.userId);
+    if (userStreak) {
+      const todayDate = new Date().toISOString().split('T')[0];
+      const yesterday = new Date(Date.now()-86400000).toISOString().split('T')[0];
+      let newStreak = userStreak.watch_streak || 0;
+      if (userStreak.last_watch_date === todayDate) { /* same day, no change */ }
+      else if (userStreak.last_watch_date === yesterday) { newStreak += 1; }
+      else { newStreak = 1; } // streak broken
+      const longest = Math.max(newStreak, userStreak.longest_streak || 0);
+      db.prepare('UPDATE users SET watch_streak=?,longest_streak=?,last_watch_date=? WHERE id=?').run(newStreak, longest, todayDate, req.session.userId);
+    }
+  } catch(e) {}
 
   res.json({ ok: true });
 });

@@ -1,0 +1,54 @@
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title><%= title %></title>
+<meta property="og:site_name" content="<%= typeof siteName !== 'undefined' ? siteName : 'AniSaw' %>">
+<meta property="og:type" content="website">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/main.css">
+</head><body>
+<%- include('../partials/navbar') %>
+<div style="max-width:1000px;margin:0 auto;padding:40px 20px">
+  <a href="/playlists" style="font-size:13px;color:var(--text3);text-decoration:none">← My Playlists</a>
+  <div style="margin:16px 0 24px;display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:12px">
+    <div>
+      <h1 style="font-size:24px;font-weight:700"><%= playlist.title %></h1>
+      <div style="font-size:13px;color:var(--text3);margin-top:4px"><%= items.length %> anime · <%= playlist.is_public?'🌍 Public':'🔒 Private' %></div>
+      <% if (playlist.description) { %><p style="font-size:13px;color:var(--text2);margin-top:6px"><%= playlist.description %></p><% } %>
+    </div>
+    <% if (playlist.is_public && user) { %>
+    <button onclick="copyListLink('<%= user.username %>','<%= playlist.slug||playlist.id %>')" style="background:var(--surface2);border:1px solid var(--border2);border-radius:8px;padding:7px 14px;font-size:12px;color:var(--text2);cursor:pointer">🔗 Copy Share Link</button>
+    <% } %>
+  </div>
+  <% if (!items.length) { %>
+  <div style="text-align:center;padding:60px;color:var(--text3)">No anime in this playlist yet.<br>Add anime from the anime detail page.</div>
+  <% } else { %>
+  <div class="catalog-grid">
+    <% for (const item of items) { %>
+    <div class="anime-card" style="position:relative">
+      <a href="/anime/<%= item.anime_slug||item.uuid %>">
+        <div class="anime-card-img"><img src="<%= item.poster||'/img/no-poster.jpg' %>" alt="<%= item.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'"></div>
+        <div class="anime-card-info">
+          <span class="anime-card-title"><%= item.title %></span>
+          <span class="anime-card-meta"><%= item.year %></span>
+        </div>
+      </a>
+      <button onclick="removeFromPlaylist(<%= playlist.id %>,<%= item.anime_id %>)" style="position:absolute;top:6px;right:6px;background:rgba(0,0,0,.7);border:none;border-radius:50%;width:24px;height:24px;color:#ef4444;cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center">×</button>
+    </div>
+    <% } %>
+  </div>
+  <% } %>
+</div>
+<%- include('../partials/footer') %>
+<script src="/js/main.js"></script>
+<script>
+async function removeFromPlaylist(plId, animeId) {
+  if (!confirm('Remove from playlist?')) return;
+  await fetch(`/playlists/${plId}/remove/${animeId}`, { method:'POST' });
+  location.reload();
+}
+function copyListLink(username, slug) {
+  const url = `${location.origin}/list/${username}/${slug}`;
+  navigator.clipboard.writeText(url).then(() => showToast('🔗 Link copied!'));
+}
+</script>
+</body></html>

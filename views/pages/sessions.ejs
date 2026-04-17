@@ -1,0 +1,62 @@
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title><%= title %></title>
+<meta property="og:site_name" content="<%= typeof siteName !== 'undefined' ? siteName : 'AniSaw' %>">
+<meta property="og:type" content="website">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/main.css">
+</head><body>
+<%- include('../partials/navbar') %>
+<div class="settings-page" style="max-width:700px;margin:0 auto;padding:40px 20px">
+  <div style="margin-bottom:24px">
+    <a href="/settings" style="color:var(--text3);font-size:13px;text-decoration:none">← Back to Settings</a>
+    <h1 style="font-size:24px;font-weight:700;margin-top:8px">Active Sessions</h1>
+    <p style="font-size:13px;color:var(--text2);margin-top:4px">These are the devices that are currently logged into your account.</p>
+  </div>
+
+  <% if (messages.success && messages.success.length) { %>
+  <div class="flash-success"><%= messages.success[0] %></div>
+  <% } %>
+
+  <% if (sessions.length > 1) { %>
+  <form action="/settings/sessions/revoke-all" method="POST" style="margin-bottom:16px">
+    <button type="submit" style="background:rgba(239,68,68,.1);color:#ef4444;border:1px solid rgba(239,68,68,.3);border-radius:8px;padding:8px 16px;font-size:13px;font-weight:600;cursor:pointer">
+      🗑 Sign out all other sessions
+    </button>
+  </form>
+  <% } %>
+
+  <div style="display:flex;flex-direction:column;gap:12px">
+    <% if (!sessions.length) { %>
+    <div style="text-align:center;padding:40px;color:var(--text3);font-size:14px">
+      No active sessions tracked. Sessions are recorded when you log in.
+    </div>
+    <% } %>
+    <% for (const s of sessions) { %>
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px 20px;display:flex;align-items:center;gap:16px">
+      <div style="font-size:28px;flex-shrink:0">
+        <% const ua = s.user_agent||''; %>
+        <% if (ua.includes('Mobile')||ua.includes('Android')||ua.includes('iPhone')) { %>📱<% } else if (ua.includes('Tablet')||ua.includes('iPad')) { %>📲<% } else { %>💻<% } %>
+      </div>
+      <div style="flex:1;min-width:0">
+        <div style="font-size:13px;font-weight:600;color:var(--text)">
+          <% if (ua.includes('Chrome')) { %>Chrome<% } else if (ua.includes('Firefox')) { %>Firefox<% } else if (ua.includes('Safari')) { %>Safari<% } else { %>Browser<% } %>
+          <% if (ua.includes('Windows')) { %> on Windows<% } else if (ua.includes('Mac')) { %> on Mac<% } else if (ua.includes('Linux')) { %> on Linux<% } else if (ua.includes('Android')) { %> on Android<% } else if (ua.includes('iPhone')||ua.includes('iOS')) { %> on iPhone<% } %>
+        </div>
+        <div style="font-size:12px;color:var(--text3);margin-top:3px">
+          IP: <%= s.ip_address||'Unknown' %> · Last active: <span data-time="<%= s.last_active %>"><%= new Date(s.last_active).toLocaleString() %></span>
+        </div>
+        <% if (s.device_info) { %><div style="font-size:11px;color:var(--text3);margin-top:2px"><%= s.device_info %></div><% } %>
+      </div>
+      <form action="/settings/sessions/<%= s.id %>/revoke" method="POST">
+        <button type="submit" style="background:rgba(239,68,68,.1);color:#ef4444;border:1px solid rgba(239,68,68,.3);border-radius:8px;padding:6px 14px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap">
+          Revoke
+        </button>
+      </form>
+    </div>
+    <% } %>
+  </div>
+</div>
+<%- include('../partials/footer') %>
+<script src="/js/main.js"></script>
+</body></html>

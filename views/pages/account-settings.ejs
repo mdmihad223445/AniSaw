@@ -1,4 +1,6 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><%= title %></title><link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet"><link rel="stylesheet" href="/css/main.css"></head>
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><%= title %></title><meta property="og:site_name" content="<%= typeof siteName !== 'undefined' ? siteName : 'AniSaw' %>">
+<meta property="og:type" content="website">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet"><link rel="stylesheet" href="/css/main.css"></head>
 <body><%- include('../partials/navbar') %>
 <div class="settings-page">
   <div class="settings-container">
@@ -46,6 +48,18 @@
           </div>
         </div>
       </div>
+    </div>
+  </div>
+  <!-- Quick Links -->
+  <div style="margin-top:24px;padding:20px;background:var(--surface);border:1px solid var(--border);border-radius:12px">
+    <h3 style="font-size:14px;font-weight:700;margin-bottom:14px">Quick Links</h3>
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <a href="/settings/sessions" style="display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--surface2);border-radius:8px;font-size:13px;color:var(--text);text-decoration:none;transition:background .15s" onmouseenter="this.style.background='var(--surface3)'" onmouseleave="this.style.background='var(--surface2)'">
+        🔐 Manage Active Sessions & Devices
+      </a>
+      <a href="/playlists" style="display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--surface2);border-radius:8px;font-size:13px;color:var(--text);text-decoration:none;transition:background .15s" onmouseenter="this.style.background='var(--surface3)'" onmouseleave="this.style.background='var(--surface2)'">
+        📋 My Playlists & Collections
+      </a>
     </div>
   </div>
 </div>

@@ -25,11 +25,11 @@
   <div class="form-grid form-grid-2">
     <div class="form-group"><label style="display:block;font-size:12px;font-weight:500;color:var(--text2);margin-bottom:6px">Poster <% if(anime.poster){%><a href="<%= anime.poster %>" target="_blank" style="color:var(--accent);font-size:11px">(current)</a><%}%></label>
       <% if(anime.poster){ %><img src="<%= anime.poster %>" style="height:80px;border-radius:8px;margin-bottom:8px;object-fit:cover" onerror="this.style.display='none'"><% } %>
-      <input type="file" name="poster" accept="image/*" style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:7px 12px;color:var(--text2);font-size:13px;cursor:pointer">
+      <input type="file" name="poster" accept="image/*" data-crop="poster" data-preview="poster-preview" style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:7px 12px;color:var(--text2);font-size:13px;cursor:pointer">
     </div>
     <div class="form-group"><label style="display:block;font-size:12px;font-weight:500;color:var(--text2);margin-bottom:6px">Banner <% if(anime.banner){%><a href="<%= anime.banner %>" target="_blank" style="color:var(--accent);font-size:11px">(current)</a><%}%></label>
       <% if(anime.banner){ %><img src="<%= anime.banner %>" style="height:50px;width:100%;border-radius:8px;margin-bottom:8px;object-fit:cover" onerror="this.style.display='none'"><% } %>
-      <input type="file" name="banner" accept="image/*" style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:7px 12px;color:var(--text2);font-size:13px;cursor:pointer">
+      <input type="file" name="banner" accept="image/*" data-crop="banner" data-preview="banner-preview" style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:7px 12px;color:var(--text2);font-size:13px;cursor:pointer">
     </div>
   </div>
   </div>
@@ -65,4 +65,5 @@
 </div>
 </div></div></div>
 <script src="/js/admin.js"></script>
+<script src="/js/crop.js"></script>
 </body></html>

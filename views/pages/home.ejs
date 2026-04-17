@@ -119,6 +119,30 @@
     </section>
     <% } %>
 
+    <!-- AI RECOMMENDATIONS -->
+    <% if (typeof aiRecommendations !== 'undefined' && aiRecommendations && aiRecommendations.length > 0) { %>
+    <section class="home-section">
+      <div class="section-header">
+        <h2 class="section-title">✨ Recommended For You</h2>
+        <span style="font-size:12px;color:var(--text3)">Based on your watch history</span>
+      </div>
+      <div class="anime-row">
+        <% for (const a of aiRecommendations) { %>
+        <a href="/anime/<%= a.slug||a.uuid %>" class="anime-card">
+          <div class="anime-card-img">
+            <img src="<%= a.poster||'/img/no-poster.jpg' %>" alt="<%= a.title %>" loading="lazy" onerror="this.src='/img/no-poster.jpg'">
+            <div class="progress-bar-thumb"></div>
+          </div>
+          <div class="anime-card-info">
+            <span class="anime-card-title"><%= a.title %></span>
+            <span class="anime-card-meta"><%= a.year %>, <%- (() => { try{return JSON.parse(a.genres||'[]')[0]}catch(e){return'Anime'} })() %></span>
+          </div>
+        </a>
+        <% } %>
+      </div>
+    </section>
+    <% } %>
+
     <!-- TRENDING NOW -->
     <% if (trending && trending.length > 0) { %>
     <section class="home-section">

@@ -1,0 +1,88 @@
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bulk Import</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/admin.css">
+</head>
+<body>
+<div class="admin-layout">
+  <%- include('./sidebar') %>
+  <div class="admin-main">
+    <%- include('./topbar', { title: 'Bulk Import from MyAnimeList' }) %>
+    <div class="admin-content">
+      <div class="info-box">Paste MyAnimeList IDs (one per line or comma-separated). Data is fetched from the free Jikan API. Maximum 20 anime per batch.</div>
+
+      <div class="admin-panel">
+        <h3>Step 1: Enter MyAnimeList IDs</h3>
+        <p style="font-size:12px;color:var(--text3);margin-bottom:12px">Find the ID in the MAL URL: myanimelist.net/anime/<strong>16498</strong>/Attack_on_Titan → ID is 16498</p>
+        <textarea id="mal-ids" rows="6" placeholder="16498&#10;11061&#10;5114&#10;9253" style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:12px;color:var(--text);font-size:13px;resize:vertical;outline:none;font-family:monospace"></textarea>
+        <button onclick="fetchAnime()" class="btn btn-primary" style="margin-top:12px" id="fetch-btn">🔍 Fetch Data from MAL</button>
+      </div>
+
+      <div class="admin-panel" id="results-panel" style="display:none">
+        <h3>Step 2: Review & Import</h3>
+        <div id="results-list"></div>
+        <div style="display:flex;gap:10px;margin-top:16px">
+          <button onclick="importAll()" class="btn btn-primary" id="import-btn">⬇️ Import All Selected</button>
+          <span id="import-status" style="font-size:13px;color:var(--text2);align-self:center"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="/js/admin.js"></script>
+<script>
+let fetchedData = [];
+
+async function fetchAnime() {
+  const ids = document.getElementById('mal-ids').value.trim();
+  if (!ids) return;
+  const btn = document.getElementById('fetch-btn');
+  btn.textContent = '⏳ Fetching...'; btn.disabled = true;
+
+  const r = await fetch('/admin/bulk-import/fetch', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ mal_ids: ids })
+  });
+  const data = await r.json();
+  btn.textContent = '🔍 Fetch Data'; btn.disabled = false;
+
+  if (data.error) { alert(data.error); return; }
+  fetchedData = data.results;
+
+  const panel = document.getElementById('results-panel');
+  const list = document.getElementById('results-list');
+  panel.style.display = 'block';
+
+  list.innerHTML = fetchedData.map((a, i) => a.error
+    ? `<div style="padding:12px;background:rgba(239,68,68,.1);border-radius:8px;margin-bottom:8px;font-size:13px;color:#ef4444">❌ ID ${a.id}: ${a.error}</div>`
+    : `<div style="display:flex;align-items:center;gap:12px;padding:12px;background:var(--bg3);border-radius:8px;margin-bottom:8px">
+        <input type="checkbox" id="sel-${i}" checked style="accent-color:var(--accent);width:16px;height:16px;flex-shrink:0">
+        <img src="${a.poster||'/img/no-poster.jpg'}" style="width:40px;height:56px;object-fit:cover;border-radius:4px;flex-shrink:0" onerror="this.src='/img/no-poster.jpg'">
+        <div style="flex:1;min-width:0">
+          <div style="font-weight:600;font-size:13px">${a.title}</div>
+          <div style="font-size:11px;color:var(--text3)">${a.format} · ${a.year||'?'} · ${a.status} · MAL ID: ${a.mal_id}</div>
+          <div style="font-size:11px;color:var(--text2);margin-top:2px">${(a.synopsis||'').substring(0,120)}${a.synopsis?.length>120?'...':''}</div>
+        </div>
+        <span class="badge badge-blue">${a.format}</span>
+      </div>`
+  ).join('');
+}
+
+async function importAll() {
+  const selected = fetchedData.filter((a, i) => !a.error && document.getElementById('sel-'+i)?.checked);
+  if (!selected.length) { alert('Nothing selected'); return; }
+  const btn = document.getElementById('import-btn');
+  btn.textContent = '⏳ Importing...'; btn.disabled = true;
+  const r = await fetch('/admin/bulk-import/save', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ anime_data: selected })
+  });
+  const d = await r.json();
+  btn.textContent = '⬇️ Import All Selected'; btn.disabled = false;
+  if (d.error) { alert('Error: ' + d.error); return; }
+  document.getElementById('import-status').textContent = `✅ ${d.imported} imported, ${d.skipped} already existed`;
+  if (d.imported > 0) setTimeout(() => window.location.href = '/admin/anime', 2000);
+}
+</script>
+</body></html>
