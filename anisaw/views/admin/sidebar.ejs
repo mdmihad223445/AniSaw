@@ -1,0 +1,56 @@
+<% const cp = typeof currentPath !== 'undefined' ? currentPath : ''; %>
+<aside class="admin-sidebar" id="admin-sidebar">
+  <div class="admin-logo">
+    <a href="/" class="admin-logo-link">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:20px;height:20px;flex-shrink:0"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+      <span><%= typeof siteName !== 'undefined' ? siteName : 'AniSaw' %></span>
+    </a>
+    <span style="font-size:10px;color:var(--text3);padding-left:2px">Admin Panel</span>
+  </div>
+  <nav class="admin-nav">
+    <div class="admin-nav-section">Content</div>
+    <a href="/admin" class="admin-nav-item <%= cp==='/admin'?'active':'' %>">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>Dashboard
+    </a>
+    <a href="/admin/anime" class="admin-nav-item <%= cp.startsWith('/admin/anime')||cp.startsWith('/admin/seasons')||cp.startsWith('/admin/episodes')?'active':'' %>">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>Anime
+    </a>
+    <a href="/admin/hero" class="admin-nav-item <%= cp.startsWith('/admin/hero')?'active':'' %>">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>Hero Banner
+    </a>
+    <a href="/admin/news" class="admin-nav-item <%= cp.startsWith('/admin/news')?'active':'' %>">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>News
+    </a>
+    <a href="/admin/bulk-import" class="admin-nav-item <%= cp.startsWith('/admin/bulk-import')?'active':'' %>">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29"/></svg>Bulk Import
+    </a>
+    <a href="/admin/broken-links" class="admin-nav-item <%= cp.startsWith('/admin/broken-links')?'active':'' %>">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/><line x1="4" y1="4" x2="20" y2="20"/></svg>Broken Links
+    </a>
+    <div class="admin-nav-section">People</div>
+    <a href="/admin/users" class="admin-nav-item <%= cp.startsWith('/admin/users')?'active':'' %>">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>Users
+    </a>
+    <div class="admin-nav-section">System</div>
+    <a href="/admin/analytics" class="admin-nav-item <%= cp.startsWith('/admin/analytics')?'active':'' %>">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>Analytics
+    </a>
+    <a href="/admin/ai" class="admin-nav-item <%= cp.startsWith('/admin/ai')?'active':'' %>">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a10 10 0 1 0 10 10"/><circle cx="19" cy="5" r="3"/><path d="M12 8v4l3 3"/></svg>AI Assistant
+    </a>
+    <a href="/admin/settings" class="admin-nav-item <%= cp.startsWith('/admin/settings')?'active':'' %>">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>Settings
+    </a>
+    <a href="/admin/database" class="admin-nav-item <%= cp.startsWith('/admin/database')?'active':'' %>">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>Database
+    </a>
+    <a href="/admin/logs" class="admin-nav-item <%= cp.startsWith('/admin/logs')?'active':'' %>">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>System Logs
+    </a>
+  </nav>
+  <div style="padding:12px 16px;border-top:1px solid var(--border)">
+    <a href="/" style="font-size:11px;color:var(--text3);text-decoration:none;display:flex;align-items:center;gap:6px">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:12px;height:12px"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>View Site
+    </a>
+  </div>
+</aside>

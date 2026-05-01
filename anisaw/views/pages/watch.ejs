@@ -1,0 +1,403 @@
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title><%= title %></title>
+<meta property="og:title" content="<%= anime.title %>">
+<meta property="og:image" content="<%= episode.thumbnail||anime.poster||'' %>">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="manifest" href="/manifest.json">
+<link rel="stylesheet" href="/css/main.css">
+<link rel="stylesheet" href="/css/player.css">
+</head>
+<body>
+<%- include('../partials/navbar') %>
+
+<div class="watch-layout">
+  <!-- PLAYER MAIN -->
+  <div class="watch-main">
+    <%
+    const defaultSrc = sources[0];
+    const isYoutube = defaultSrc && (defaultSrc.video_url.includes('youtube.com/embed') || defaultSrc.video_url.includes('youtube.com/watch') || defaultSrc.video_url.includes('youtu.be'));
+    const isBilibili = defaultSrc && defaultSrc.video_url.includes('bilibili');
+    const isEmbed = defaultSrc && (defaultSrc.is_embed || isYoutube || isBilibili);
+    %>
+
+    <div class="player-container" id="player-container"
+      data-anime-uuid="<%= anime.uuid %>"
+      data-episode-id="<%= episode.id %>"
+      data-season-id="<%= episode.season_id %>"
+      data-resume-time="<%= resumeTime %>"
+      data-next-url="<%= nextEp ? `/watch/${typeof animeSlug !== 'undefined' ? animeSlug : anime.uuid}/${nextEp.id}` : '' %>">
+
+      <% if (!sources.length) { %>
+      <div class="player-placeholder">
+        <div class="player-placeholder-inner">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+          <p>No video sources available</p>
+          <p class="sub">Admin can add video sources in the admin panel</p>
+        </div>
+      </div>
+
+      <% } else if (isEmbed) { %>
+      <div class="embed-player-wrap">
+        <iframe id="embed-frame" class="embed-frame"
+          src="<%= defaultSrc.video_url %>"
+          allowfullscreen
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          frameborder="0"
+          referrerpolicy="strict-origin-when-cross-origin">
+        </iframe>
+      </div>
+      <% if (isYoutube) { %>
+      <div style="padding:8px 0;font-size:12px;color:var(--text3)">
+        📺 YouTube — If blocked, <a href="<%= defaultSrc.video_url.replace('/embed/','/watch?v=') %>" target="_blank" style="color:var(--accent)">open on YouTube</a>
+      </div>
+      <% } %>
+
+      <% } else { %>
+      <!-- CUSTOM PLAYER -->
+      <video id="main-video" preload="metadata" playsinline>
+        <source src="<%= defaultSrc.video_url %>" type="video/mp4">
+      </video>
+
+      <!-- Lock button (mobile fullscreen) -->
+      <button class="lock-btn" id="lock-btn" title="Lock screen">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      </button>
+
+      <!-- Auto-next countdown -->
+      <div class="next-countdown" id="next-countdown">
+        <div>
+          <div style="font-size:12px;color:var(--text2);margin-bottom:2px">Next episode in</div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <span class="countdown-num">5</span>
+            <span style="font-size:12px">seconds</span>
+          </div>
+        </div>
+        <button onclick="cancelAutoNext()" style="background:var(--bg3);border:1px solid var(--border2);border-radius:6px;padding:6px 12px;font-size:12px;color:var(--text);cursor:pointer">Cancel</button>
+      </div>
+
+      <!-- Controls -->
+      <div class="player-controls visible" id="player-controls">
+        <div class="progress-bar" id="progress-bar" role="slider">
+          <div class="progress-buffered" id="progress-buffered"></div>
+          <div class="progress-fill" id="progress-fill">
+            <div class="progress-thumb"></div>
+          </div>
+        </div>
+        <div class="controls-row">
+          <button class="ctrl-btn play-btn" id="play-btn" onclick="document.getElementById('main-video').paused?document.getElementById('main-video').play():document.getElementById('main-video').pause()">
+            <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+          </button>
+          <button class="ctrl-btn" onclick="document.getElementById('main-video').currentTime-=10" title="Back 10s (J / ←)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-3.89"/><text x="8" y="15" font-size="7" fill="white" stroke="none">10</text></svg>
+          </button>
+          <button class="ctrl-btn" onclick="document.getElementById('main-video').currentTime+=10" title="Forward 10s (L / →)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-.49-3.89"/><text x="8" y="15" font-size="7" fill="white" stroke="none">10</text></svg>
+          </button>
+          <div class="volume-wrap">
+            <button class="ctrl-btn" id="volume-icon" title="Mute (M)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+            </button>
+            <input type="range" class="volume-slider" id="volume-slider" min="0" max="1" step="0.05" value="1">
+          </div>
+          <span class="time-display"><span id="current-time">0:00</span> / <span id="duration">0:00</span></span>
+          <div class="controls-right">
+            <% if (nextEp) { %>
+            <label style="display:flex;align-items:center;gap:4px;font-size:11px;color:rgba(255,255,255,.6);cursor:pointer">
+              <input type="checkbox" id="auto-next-toggle" checked style="accent-color:var(--accent)"> Auto-next
+            </label>
+            <% } %>
+            <div class="quality-wrap">
+              <button class="ctrl-btn" id="settings-btn" title="Settings">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              </button>
+              <div class="quality-menu" id="quality-menu">
+                <div class="quality-item active" data-quality="auto">Auto</div>
+                <div class="quality-item" data-quality="1080p">1080p</div>
+                <div class="quality-item" data-quality="720p">720p</div>
+                <div class="quality-item" data-quality="480p">480p</div>
+              </div>
+            </div>
+            <button class="ctrl-btn" id="pip-btn" style="display:none" title="Picture in Picture">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><rect x="12" y="10" width="10" height="7" rx="1" fill="currentColor"/></svg>
+            </button>
+            <button class="ctrl-btn" id="fullscreen-btn" title="Fullscreen (F)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+      <% } %>
+    </div>
+
+    <!-- Language selector (non-embed only) -->
+    <% if (sources.length > 1 || (sources.length === 1 && !isEmbed)) { %>
+    <div class="lang-bar">
+      <span class="lang-label">Language:</span>
+      <div class="lang-btns">
+        <% sources.forEach((src, i) => { %>
+        <button class="lang-btn <%= i===0?'active':'' %>"
+          data-url="<%= src.video_url %>"
+          data-embed="<%= src.is_embed?'1':'0' %>"
+          data-lang="<%= src.language %>"
+          onclick="switchLang(this)">
+          <%= src.language %>
+        </button>
+        <% }) %>
+      </div>
+    </div>
+    <% } %>
+
+    <!-- Episode Info -->
+    <div class="watch-info">
+      <h1 class="watch-title"><%= anime.title %></h1>
+      <p class="watch-ep-subtitle">
+        Season <%= episode.season_number %> · Episode <%= episode.episode_number %>
+        <% if (episode.title) { %> · <%= episode.title %><% } %>
+      </p>
+      <div class="watch-nav">
+        <% if (typeof user !== 'undefined' && user) { %>
+        <button id="start-party-btn" onclick="startWatchParty()" style="padding:8px 14px;background:rgba(59,130,246,.15);border:1px solid rgba(59,130,246,.3);border-radius:8px;color:#60a5fa;font-size:12px;font-weight:600;cursor:pointer">
+          🎬 Start Watch Party
+        </button>
+        <div id="party-code-display" style="display:none;padding:8px 14px;background:rgba(34,197,94,.1);border:1px solid rgba(34,197,94,.2);border-radius:8px;font-size:12px;color:#4ade80">
+          Room: <strong id="party-code-text" style="font-family:monospace;letter-spacing:.1em;font-size:14px"></strong>
+          <button onclick="copyPartyLink()" style="margin-left:8px;background:none;border:none;color:#4ade80;cursor:pointer;font-size:11px;text-decoration:underline">Copy Link</button>
+          <button onclick="closeParty()" style="margin-left:8px;background:none;border:none;color:#f87171;cursor:pointer;font-size:11px">✕ Close</button>
+        </div>
+        <% } %>
+        <% if (prevEp) { %><a href="/watch/<%= typeof animeSlug !== 'undefined' ? animeSlug : anime.uuid %>/<%= prevEp.id %>" class="btn-ep-nav">← Previous</a><% } %>
+        <% if (nextEp) { %><a href="/watch/<%= typeof animeSlug !== 'undefined' ? animeSlug : anime.uuid %>/<%= nextEp.id %>" class="btn-ep-nav primary">Next Episode →</a><% } %>
+      </div>
+      <% if (episode.description) { %><p style="font-size:13px;color:var(--text2);line-height:1.7"><%= episode.description %></p><% } %>
+    </div>
+
+    <!-- Comments -->
+    <div class="comments-section">
+      <h3 style="font-size:15px;font-weight:700;margin-bottom:16px">Comments</h3>
+      <% if (user) { %>
+      <form class="comment-form" onsubmit="postComment(event)">
+        <img src="<%= user.avatar||'https://www.gravatar.com/avatar/x?d=identicon&s=32' %>" style="width:32px;height:32px;border-radius:50%;object-fit:cover;flex-shrink:0" onerror="this.src='https://www.gravatar.com/avatar/x?d=identicon&s=32'">
+        <input type="text" id="comment-input" placeholder="Write a comment... (add @12:34 to timestamp)" maxlength="500">
+        <button type="submit">Post</button>
+      </form>
+      <% } else { %>
+      <p style="font-size:13px;color:var(--text3)"><a href="/auth/login" style="color:var(--accent)">Log in</a> to comment</p>
+      <% } %>
+      <div id="comments-list">
+        <% for (const c of comments) { %>
+        <div class="comment-item">
+          <img src="<%= c.avatar || gravatarUrl(c.email, 32) %>" class="comment-avatar" onerror="this.src='https://www.gravatar.com/avatar/x?d=identicon&s=32'">
+          <div class="comment-body">
+            <span class="comment-user"><%= c.username %></span>
+            <% if (c.timestamp_sec) { %><span class="comment-timestamp" onclick="seekToTime(<%= c.timestamp_sec %>)"><%= Math.floor(c.timestamp_sec/60) %>:<%= String(c.timestamp_sec%60).padStart(2,'0') %></span><% } %>
+            <p class="comment-text"><%= c.content %></p>
+            <span class="comment-time" data-time="<%= c.created_at %>"><%= new Date(c.created_at).toLocaleDateString() %></span>
+          </div>
+        </div>
+        <% } %>
+        <% if (!comments.length) { %><p style="font-size:13px;color:var(--text3)">No comments yet. Be the first!</p><% } %>
+      </div>
+    </div>
+  </div>
+
+  <!-- EPISODE SIDEBAR -->
+  <div class="watch-sidebar">
+    <div class="sidebar-header">
+      <h3>Episodes</h3>
+      <a href="/anime/<%= typeof animeSlug !== 'undefined' ? animeSlug : anime.uuid %>" class="sidebar-anime-link">
+        <img src="<%= anime.poster||'/img/no-poster.jpg' %>" alt="" onerror="this.src='/img/no-poster.jpg'">
+        <span><%= anime.title %></span>
+      </a>
+    </div>
+
+    <!-- Season switcher -->
+    <% if (allSeasons.length > 1) { %>
+    <div class="season-switcher">
+      <% for (const s of allSeasons) { %>
+      <button class="season-switch-btn <%= s.season_number === episode.season_number ? 'active' : '' %>"
+        onclick="filterBySeason(<%= s.season_number %>, this)">
+        S<%= s.season_number %>
+      </button>
+      <% } %>
+    </div>
+    <% } %>
+
+    <div class="ep-sidebar-list" id="ep-sidebar-list">
+      <% let curSeason = null; %>
+      <% for (const ep of allEpisodes) { %>
+        <% if (ep.season_number !== curSeason) { curSeason = ep.season_number; %>
+        <div class="ep-season-divider" data-season="<%= ep.season_number %>">Season <%= ep.season_number %></div>
+        <% } %>
+        <a href="/watch/<%= typeof animeSlug !== 'undefined' ? animeSlug : anime.uuid %>/<%= ep.id %>"
+           class="ep-sidebar-item <%= ep.id === episode.id ? 'current' : '' %>"
+           data-season="<%= ep.season_number %>"
+           id="ep-item-<%= ep.id %>">
+          <div class="ep-sidebar-num"><%= ep.episode_number %></div>
+          <div class="ep-sidebar-info">
+            <span class="ep-sidebar-title"><%= ep.title || 'Episode ' + ep.episode_number %></span>
+          </div>
+          <% if (ep.id === episode.id) { %><div class="ep-current-dot"></div><% } %>
+        </a>
+      <% } %>
+    </div>
+  </div>
+</div>
+
+<%- include('../partials/footer') %>
+<script src="/js/main.js"></script>
+<script src="/js/player.js"></script>
+<script>
+// Language switcher
+function switchLang(btn) {
+  document.querySelectorAll('.lang-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  const url = btn.dataset.url;
+  const isEmbed = btn.dataset.embed === '1';
+  const isYT = url.includes('youtube.com') || url.includes('youtu.be');
+  const isBB = url.includes('bilibili');
+
+  if (isEmbed || isYT || isBB) {
+    let embedUrl = url;
+    // Convert if needed
+    if (url.includes('youtube.com/watch')) {
+      const m = url.match(/[?&]v=([^&]+)/);
+      if (m) embedUrl = `https://www.youtube.com/embed/${m[1]}?rel=0`;
+    }
+    document.getElementById('player-container').innerHTML = `
+      <div class="embed-player-wrap">
+        <iframe class="embed-frame" src="${embedUrl}" allowfullscreen
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+          frameborder="0" referrerpolicy="strict-origin-when-cross-origin"></iframe>
+      </div>`;
+  } else {
+    const v = document.getElementById('main-video');
+    if (v) { const t = v.currentTime; v.src = url; v.load(); v.currentTime = t; v.play().catch(()=>{}); }
+  }
+}
+
+// Season filter in sidebar
+function filterBySeason(num, btn) {
+  document.querySelectorAll('.season-switch-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.querySelectorAll('.ep-sidebar-item, .ep-season-divider').forEach(el => {
+    el.style.display = (el.dataset.season == num || el.classList.contains('ep-season-divider')) ? '' : 'none';
+  });
+  document.querySelectorAll('.ep-season-divider').forEach(el => {
+    el.style.display = el.dataset.season == num ? '' : 'none';
+  });
+}
+
+// Comment post
+async function postComment(e) {
+  e.preventDefault();
+  const input = document.getElementById('comment-input');
+  const text = input.value.trim();
+  if (!text) return;
+  // Check for timestamp like @12:34
+  const tsMatch = text.match(/@(\d+):(\d+)/);
+  const ts = tsMatch ? parseInt(tsMatch[1]) * 60 + parseInt(tsMatch[2]) : null;
+  const r = await fetch('/api/comment', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ animeUuid: '<%= anime.uuid %>', episodeId: <%= episode.id %>, timestampSec: ts, content: text })
+  });
+  const d = await r.json();
+  if (d.ok) { input.value = ''; location.reload(); }
+}
+
+// Seek to timestamp from comment
+function seekToTime(secs) {
+  const v = document.getElementById('main-video');
+  if (v) { v.currentTime = secs; v.play().catch(()=>{}); }
+}
+
+// Scroll current episode into view
+const currentEp = document.getElementById('ep-item-<%= episode.id %>');
+if (currentEp) setTimeout(() => currentEp.scrollIntoView({ block: 'center', behavior: 'smooth' }), 500);
+
+
+// ===== HOST PARTY =====
+let activePartyCode = null;
+async function startWatchParty() {
+  const btn = document.getElementById('start-party-btn');
+  btn.textContent = '⏳ Creating...'; btn.disabled = true;
+  const r = await fetch('/api/party/create', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ animeUuid: '<%= anime.uuid %>', episodeId: <%= episode.id %> })
+  });
+  const d = await r.json();
+  btn.style.display = 'none';
+  if (d.ok) {
+    activePartyCode = d.code;
+    document.getElementById('party-code-display').style.display = 'flex';
+    document.getElementById('party-code-text').textContent = d.code;
+    // Start broadcasting
+    setInterval(() => {
+      const v = document.getElementById('main-video');
+      if (v) fetch('/api/party/' + d.code + '/sync', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ currentTime: v.currentTime, isPlaying: !v.paused }) }).catch(()=>{});
+    }, 3000);
+  } else {
+    btn.textContent = '🎬 Start Watch Party'; btn.disabled = false; btn.style.display = '';
+  }
+}
+function copyPartyLink() {
+  if (!activePartyCode) return;
+  const url = location.origin + '/watch-party?code=' + activePartyCode;
+  navigator.clipboard.writeText(url).then(() => showToast('🔗 Party link copied!'));
+}
+function closeParty() {
+  if (!activePartyCode) return;
+  fetch('/api/party/' + activePartyCode + '/close', { method:'POST' }).catch(()=>{});
+  document.getElementById('party-code-display').style.display = 'none';
+  document.getElementById('start-party-btn').style.display = ''; document.getElementById('start-party-btn').textContent = '🎬 Start Watch Party'; document.getElementById('start-party-btn').disabled = false;
+  activePartyCode = null;
+}
+// ===== WATCH PARTY SYNC =====
+const partyCode = new URLSearchParams(location.search).get('party');
+let partyRole = 'guest', partySyncInterval = null;
+
+if (partyCode) {
+  // Show party UI
+  const partyBar = document.createElement('div');
+  partyBar.id = 'party-bar';
+  partyBar.style.cssText = 'background:rgba(59,130,246,.15);border-bottom:1px solid rgba(59,130,246,.3);padding:8px 20px;display:flex;align-items:center;gap:12px;font-size:13px;color:#93c5fd';
+  partyBar.innerHTML = `🎬 <strong>Watch Party</strong> · Room: <code style="background:rgba(59,130,246,.2);padding:2px 8px;border-radius:4px;font-family:monospace">${partyCode}</code> <span id="party-status"></span> <button onclick="leaveParty()" style="margin-left:auto;background:rgba(239,68,68,.2);border:1px solid rgba(239,68,68,.3);color:#f87171;border-radius:6px;padding:3px 10px;font-size:11px;cursor:pointer">Leave</button>`;
+  document.querySelector('.watch-layout')?.before(partyBar);
+
+  // Check if host
+  fetch('/api/party/'+partyCode).then(r=>r.json()).then(d => {
+    if (!d.ok) { document.getElementById('party-status').textContent = '(expired)'; return; }
+    const isHost = String(d.party.host_id) === '<%= user ? user.id : 0 %>';
+    partyRole = isHost ? 'host' : 'guest';
+    document.getElementById('party-status').textContent = isHost ? '(You are host)' : '(Guest - syncing)';
+    
+    if (partyRole === 'guest') {
+      // Poll for sync every 2 seconds
+      partySyncInterval = setInterval(async () => {
+        const sr = await fetch('/api/party/'+partyCode);
+        const sd = await sr.json();
+        if (!sd.ok || !sd.party.is_active) { clearInterval(partySyncInterval); return; }
+        const diff = Math.abs(video.currentTime - sd.party.current_time);
+        if (diff > 2) video.currentTime = sd.party.current_time;
+        if (sd.party.is_playing && video.paused) video.play().catch(()=>{});
+        if (!sd.party.is_playing && !video.paused) video.pause();
+      }, 2000);
+    } else {
+      // Host broadcasts state every 3 seconds
+      partySyncInterval = setInterval(() => {
+        fetch('/api/party/'+partyCode+'/sync', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ currentTime: video.currentTime, isPlaying: !video.paused }) }).catch(()=>{});
+      }, 3000);
+    }
+  }).catch(()=>{});
+}
+
+function leaveParty() {
+  clearInterval(partySyncInterval);
+  const url = new URL(location.href);
+  url.searchParams.delete('party');
+  location.href = url.toString();
+}
+
+</script>
+</body></html>

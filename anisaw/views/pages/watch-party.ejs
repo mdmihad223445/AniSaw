@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Watch Party — <%= typeof siteName !== 'undefined' ? siteName : 'AniSaw' %></title>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/main.css">
+<style>
+.party-hero{background:linear-gradient(135deg,rgba(59,130,246,.15),rgba(124,58,237,.15));border:1px solid rgba(59,130,246,.2);border-radius:16px;padding:40px;text-align:center;margin-bottom:32px;}
+.party-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:28px;}
+.party-code-display{font-size:40px;font-weight:900;letter-spacing:.25em;color:var(--accent);font-family:monospace;background:var(--surface2);border-radius:12px;padding:16px 24px;display:inline-block;margin:16px 0;}
+.party-step{display:flex;align-items:flex-start;gap:14px;padding:12px 0;border-bottom:1px solid var(--border);}
+.party-step:last-child{border-bottom:none;}
+.party-step-num{width:28px;height:28px;border-radius:50%;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0;margin-top:1px;}
+</style>
+</head>
+<body>
+<%- include('../partials/navbar') %>
+
+<div style="max-width:900px;margin:0 auto;padding:40px 20px 60px">
+
+  <div class="party-hero">
+    <div style="font-size:52px;margin-bottom:12px">🎬</div>
+    <h1 style="font-size:28px;font-weight:700;margin-bottom:8px">Watch Party</h1>
+    <p style="font-size:14px;color:var(--text2);max-width:400px;margin:0 auto">Watch anime together with friends in perfect sync. Host controls, guests follow.</p>
+  </div>
+
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:32px">
+    <!-- Host -->
+    <div class="party-card">
+      <h2 style="font-size:17px;font-weight:700;margin-bottom:6px">🏠 Host a Party</h2>
+      <p style="font-size:13px;color:var(--text2);margin-bottom:18px">Start watching, share the room code with friends.</p>
+
+      <% if (typeof user !== 'undefined' && user) { %>
+      <p style="font-size:12px;color:var(--text3);margin-bottom:10px">Pick an episode from the watch page and click <strong>"Start Watch Party"</strong> to get a room code.</p>
+      <a href="/library" style="display:block;text-align:center;padding:10px;background:#fff;color:#000;border-radius:8px;font-size:13px;font-weight:700;text-decoration:none">Open My Library →</a>
+      <% } else { %>
+      <a href="/auth/login" style="display:block;text-align:center;padding:10px;background:#fff;color:#000;border-radius:8px;font-size:13px;font-weight:700;text-decoration:none">Log In to Host →</a>
+      <% } %>
+    </div>
+
+    <!-- Join -->
+    <div class="party-card">
+      <h2 style="font-size:17px;font-weight:700;margin-bottom:6px">🚪 Join a Party</h2>
+      <p style="font-size:13px;color:var(--text2);margin-bottom:18px">Enter the 6-letter room code from your friend.</p>
+      <div style="display:flex;gap:8px">
+        <input id="join-code" maxlength="6" placeholder="ABC123"
+          style="flex:1;background:var(--surface2);border:1px solid var(--border2);border-radius:8px;padding:10px 14px;color:var(--text);font-size:18px;font-family:monospace;text-align:center;outline:none;text-transform:uppercase;letter-spacing:.1em"
+          oninput="this.value=this.value.toUpperCase()" onkeydown="if(event.key==='Enter')joinParty()">
+        <button onclick="joinParty()" style="padding:10px 18px;background:var(--accent);color:#fff;border:none;border-radius:8px;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap">Join →</button>
+      </div>
+      <div id="join-error" style="display:none;color:#ef4444;font-size:12px;margin-top:8px"></div>
+    </div>
+  </div>
+
+  <!-- How it works -->
+  <div class="party-card">
+    <h3 style="font-size:15px;font-weight:700;margin-bottom:16px">How it works</h3>
+    <div>
+      <div class="party-step">
+        <div class="party-step-num">1</div>
+        <div><strong style="font-size:13px">Host opens an episode</strong><p style="font-size:12px;color:var(--text3);margin-top:3px">Go to any watch page and click the party button in the player controls</p></div>
+      </div>
+      <div class="party-step">
+        <div class="party-step-num">2</div>
+        <div><strong style="font-size:13px">Share the room code</strong><p style="font-size:12px;color:var(--text3);margin-top:3px">A 6-letter code appears — send it to friends via Telegram, Discord, etc.</p></div>
+      </div>
+      <div class="party-step">
+        <div class="party-step-num">3</div>
+        <div><strong style="font-size:13px">Friends join and sync</strong><p style="font-size:12px;color:var(--text3);margin-top:3px">They enter the code here, get redirected to the episode, and their player syncs to the host</p></div>
+      </div>
+      <div class="party-step">
+        <div class="party-step-num">4</div>
+        <div><strong style="font-size:13px">Host controls everyone</strong><p style="font-size:12px;color:var(--text3);margin-top:3px">Play, pause, and seek on the host side — all guests follow automatically every 2 seconds</p></div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<%- include('../partials/footer') %>
+<script src="/js/main.js"></script>
+<script>
+async function joinParty() {
+  const code = document.getElementById('join-code').value.trim().toUpperCase();
+  const errEl = document.getElementById('join-error');
+  errEl.style.display = 'none';
+  if (!code || code.length < 4) { errEl.textContent = 'Enter a valid room code'; errEl.style.display = 'block'; return; }
+  try {
+    const r = await fetch('/api/party/' + code);
+    const d = await r.json();
+    if (!d.ok) { errEl.textContent = d.error || 'Room not found or expired'; errEl.style.display = 'block'; return; }
+    const p = d.party;
+    window.location.href = '/watch/' + (p.anime_slug || p.anime_uuid) + '/' + p.episode_id + '?party=' + code;
+  } catch(e) {
+    errEl.textContent = 'Connection error. Try again.';
+    errEl.style.display = 'block';
+  }
+}
+<script>
+// Auto-fill code from URL
+const codeFromUrl = new URLSearchParams(location.search).get('code');
+if (codeFromUrl) {
+  const inp = document.getElementById('join-code');
+  if (inp) { inp.value = codeFromUrl.toUpperCase(); joinParty(); }
+}
+// Auto-fill from server
+<% if (typeof joinCode !== 'undefined' && joinCode) { %>
+window.addEventListener('DOMContentLoaded', () => {
+  const inp = document.getElementById('join-code');
+  if (inp) { inp.value = '<%= joinCode %>'; }
+});
+<% } %>
+</script>
+</body></html>

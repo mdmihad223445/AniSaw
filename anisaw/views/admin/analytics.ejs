@@ -1,0 +1,108 @@
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Analytics</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/admin.css">
+</head><body>
+<div class="admin-layout">
+  <%- include('./sidebar') %>
+  <div class="admin-main">
+    <%- include('./topbar', { title: 'Analytics & Storage' }) %>
+    <div class="admin-content">
+
+      <!-- KPI row -->
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;margin-bottom:24px">
+        <div class="stat-card"><div class="stat-icon">🎌</div><div><div class="stat-num"><%= stats.totalAnime %></div><div class="stat-label">Anime</div></div></div>
+        <div class="stat-card"><div class="stat-icon">🎬</div><div><div class="stat-num"><%= stats.totalEpisodes %></div><div class="stat-label">Episodes</div></div></div>
+        <div class="stat-card"><div class="stat-icon">📹</div><div><div class="stat-num"><%= stats.totalSources %></div><div class="stat-label">Sources</div></div></div>
+        <div class="stat-card"><div class="stat-icon">👥</div><div><div class="stat-num"><%= stats.totalUsers %></div><div class="stat-label">Users</div></div></div>
+        <div class="stat-card"><div class="stat-icon">👁</div><div><div class="stat-num"><%= stats.totalWatched %></div><div class="stat-label">Watch Events</div></div></div>
+        <div class="stat-card"><div class="stat-icon">💬</div><div><div class="stat-num"><%= stats.totalComments %></div><div class="stat-label">Comments</div></div></div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+
+        <!-- Storage -->
+        <div class="admin-panel">
+          <h3>📦 Storage</h3>
+          <div style="display:flex;flex-direction:column;gap:10px;margin-top:14px">
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:12px;background:var(--bg3);border-radius:8px">
+              <div><div style="font-size:13px;font-weight:600">Uploads</div><div style="font-size:11px;color:var(--text3)">Posters, banners, videos</div></div>
+              <strong style="color:var(--accent)"><%= stats.uploadMB %> MB</strong>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:12px;background:var(--bg3);border-radius:8px">
+              <div><div style="font-size:13px;font-weight:600">Database</div><div style="font-size:11px;color:var(--text3)">SQLite file</div></div>
+              <strong style="color:var(--accent)"><%= stats.dbKB %> KB</strong>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:12px;background:var(--bg3);border-radius:8px">
+              <div><div style="font-size:13px;font-weight:600">Broken Sources</div><div style="font-size:11px;color:var(--text3)">Dead video links</div></div>
+              <strong style="color:<%= stats.brokenSources>0?'#ef4444':'#22c55e' %>"><%= stats.brokenSources %></strong>
+            </div>
+          </div>
+          <% if (stats.brokenSources > 0) { %>
+          <a href="/admin/broken-links" style="display:block;margin-top:12px;text-align:center;padding:8px;background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.2);border-radius:8px;color:#ef4444;font-size:12px;font-weight:600;text-decoration:none">Fix <%= stats.brokenSources %> broken links →</a>
+          <% } %>
+        </div>
+
+        <!-- Users -->
+        <div class="admin-panel">
+          <h3>👥 User Stats</h3>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:14px">
+            <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--text2)">Total</span><strong><%= stats.totalUsers %></strong></div>
+            <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--text2)">Verified</span><strong style="color:#22c55e"><%= stats.verifiedUsers %></strong></div>
+            <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--text2)">Active (7d)</span><strong style="color:var(--accent)"><%= stats.activeUsers %></strong></div>
+          </div>
+          <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
+            <div style="font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px">Recent Signups</div>
+            <% for (const u of stats.recentUsers.slice(0,5)) { %>
+            <div style="display:flex;justify-content:space-between;padding:3px 0;font-size:12px;border-bottom:1px solid var(--border)">
+              <span><%= u.username %></span>
+              <span style="color:var(--text3)" data-time="<%= u.created_at %>"><%= new Date(u.created_at).toLocaleDateString() %></span>
+            </div>
+            <% } %>
+          </div>
+        </div>
+
+        <!-- Top Anime -->
+        <div class="admin-panel">
+          <h3>🔥 Most Viewed</h3>
+          <div style="margin-top:12px">
+            <% for (let i=0; i < Math.min(stats.topAnime.length,10); i++) { const a=stats.topAnime[i]; %>
+            <div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)">
+              <span style="font-size:13px;font-weight:700;color:var(--text3);min-width:22px;text-align:right">#<%= i+1 %></span>
+              <a href="/anime/<%= a.slug||a.uuid %>" target="_blank" style="flex:1;font-size:12px;color:var(--accent);text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><%= a.title %></a>
+              <span style="font-size:11px;color:var(--text3);flex-shrink:0"><%= a.view_count||0 %></span>
+            </div>
+            <% } %>
+          </div>
+        </div>
+
+        <!-- Catalog Breakdown -->
+        <div class="admin-panel">
+          <h3>📊 Catalog</h3>
+          <div style="margin-top:12px">
+            <div style="font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px">Format</div>
+            <% for (const f of stats.formatBreakdown) { %>
+            <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-bottom:1px solid var(--border)">
+              <span><%= f.format %></span><span style="color:var(--text3)"><%= f.count %></span>
+            </div>
+            <% } %>
+            <div style="font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.05em;margin:14px 0 8px">Top Genres</div>
+            <% for (const g of (stats.topGenres||[]).slice(0,8)) { %>
+            <div style="display:flex;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid var(--border)">
+              <span style="font-size:12px;flex:1"><%= g.genre %></span>
+              <div style="width:60px;height:4px;background:var(--bg3);border-radius:2px;overflow:hidden">
+                <div style="width:<%= stats.topGenres[0]?Math.round(g.count/stats.topGenres[0].count*100):0 %>%;height:100%;background:var(--accent)"></div>
+              </div>
+              <span style="font-size:11px;color:var(--text3);min-width:20px"><%= g.count %></span>
+            </div>
+            <% } %>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+</div>
+<script src="/js/admin.js"></script>
+</body></html>
