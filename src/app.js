@@ -11,18 +11,32 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 // Ensure required directories exist
-// On Render, store uploads in /data (persistent disk) not public/ (ephemeral)
-const isRender = !!process.env.RENDER;
-const uploadsBase = isRender ? '/data/uploads' : path.join(__dirname, '../public/uploads');
+// Determine upload base: /data if disk mounted, else local public/uploads
+function getUploadsBase() {
+  if (process.env.RENDER) {
+    // Check if /data disk is actually mounted and writable
+    try {
+      fs.accessSync('/data', fs.constants.W_OK);
+      return '/data/uploads';
+    } catch(e) {
+      // /data not writable - no disk attached, use public/uploads
+      return path.join(__dirname, '../public/uploads');
+    }
+  }
+  return path.join(__dirname, '../public/uploads');
+}
+const uploadsBase = getUploadsBase();
+process.env.UPLOADS_BASE = uploadsBase;
 
 ['', '/videos', '/thumbnails', '/hero'].forEach(sub => {
   const full = uploadsBase + sub;
-  if (!fs.existsSync(full)) fs.mkdirSync(full, { recursive: true });
+  try { if (!fs.existsSync(full)) fs.mkdirSync(full, { recursive: true }); } catch(e) {}
 });
-// Also ensure local data dir exists
-if (!fs.existsSync(path.join(__dirname, '../data'))) {
-  fs.mkdirSync(path.join(__dirname, '../data'), { recursive: true });
-}
+// Ensure local data dir exists
+try {
+  const localData = path.join(__dirname, '../data');
+  if (!fs.existsSync(localData)) fs.mkdirSync(localData, { recursive: true });
+} catch(e) {}
 
 // Init database (creates tables + seed admin)
 initDb();
@@ -34,9 +48,9 @@ app.set('trust proxy', 1);
 
 // Static files
 app.use(express.static(path.join(__dirname, '../public')));
-// On Render, also serve uploads from /data/uploads
-if (process.env.RENDER) {
-  app.use('/uploads', express.static('/data/uploads'));
+// Serve uploads from wherever they are stored
+if (process.env.UPLOADS_BASE && process.env.UPLOADS_BASE !== require('path').join(__dirname, '../public/uploads')) {
+  app.use('/uploads', express.static(process.env.UPLOADS_BASE));
 }
 
 // Body parsing
@@ -50,11 +64,9 @@ app.use(session({
   store: new SQLiteStore({
     db: 'sessions.db',
     dir: (() => {
-      const renderData = '/data';
-      try {
-        const fs = require('fs');
-        if (fs.existsSync(renderData) || process.env.RENDER) return renderData;
-      } catch(e) {}
+      if (process.env.RENDER) {
+        try { require('fs').accessSync('/data', require('fs').constants.W_OK); return '/data'; } catch(e) {}
+      }
       return require('path').join(__dirname, '../data');
     })()
   }),

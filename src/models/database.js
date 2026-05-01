@@ -4,17 +4,16 @@ const bcrypt = require('bcryptjs');
 const fs = require('fs');
 const crypto = require('crypto');
 
-// Render mounts persistent disk at /data, use it if available
+// Use /data if mounted and writable (Render disk), otherwise local data dir
 const DATA_DIR = (() => {
-  const renderData = '/data';
+  const fs = require('fs');
   const localData = path.join(__dirname, '../../data');
-  try {
-    const fs = require('fs');
-    if (fs.existsSync(renderData) || process.env.RENDER) {
-      if (!fs.existsSync(renderData)) fs.mkdirSync(renderData, { recursive: true });
-      return renderData;
-    }
-  } catch(e) {}
+  if (process.env.RENDER) {
+    try {
+      fs.accessSync('/data', fs.constants.W_OK);
+      return '/data';
+    } catch(e) {}
+  }
   return localData;
 })();
 const DB_PATH = path.join(DATA_DIR, 'anisaw.db');
