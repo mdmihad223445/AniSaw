@@ -1,10 +1,32 @@
-const CACHE = 'anisaw-v1';
-const STATIC = ['/css/main.css','/css/player.css','/js/main.js','/js/player.js','/manifest.json','/img/no-poster.jpg','/img/favicon.svg'];
+const CACHE_NAME = "anisaw-pwa-v4";
+const CORE_ASSETS = ["/", "/pwa-icon.svg"];
 
-self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(STATIC)).catch(()=>{})); self.skipWaiting(); });
-self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k))))); self.clients.claim(); });
-self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET') return;
-  if (e.request.url.includes('/api/') || e.request.url.includes('/admin')) return;
-  e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+self.addEventListener("install", (event) => {
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS)));
+  self.skipWaiting();
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)))
+    )
+  );
+  self.clients.claim();
+});
+
+self.addEventListener("fetch", (event) => {
+  if (event.request.method !== "GET") return;
+  const url = new URL(event.request.url);
+  if (url.pathname.endsWith("manifest.webmanifest") || url.protocol === "blob:") {
+    event.respondWith(fetch(event.request, { cache: "no-store" }));
+    return;
+  }
+  event.respondWith(
+    fetch(event.request, { cache: "no-store" }).then((response) => {
+        const copy = response.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        return response;
+      }).catch(() => caches.match(event.request).then((cached) => cached || caches.match("/")))
+  );
 });
