@@ -130,10 +130,27 @@ export function gravatar(email: string) {
 }
 
 export async function seedData(): Promise<AppData> {
+  try {
+    const response = await fetch("/api/data", { cache: "no-store" });
+    if (response.ok) {
+      const serverData = await response.json() as AppData;
+      localStorage.setItem(DATA_KEY, JSON.stringify(serverData));
+      return migrateData(serverData);
+    }
+  } catch {}
   const found = localStorage.getItem(DATA_KEY);
   if (found) {
-    const data = JSON.parse(found) as AppData;
-    const migrated = {
+    const migrated = await migrateData(JSON.parse(found) as AppData);
+    saveData(migrated);
+    return migrated;
+  }
+  const data = await createDefaultData();
+  saveData(data);
+  return data;
+}
+
+async function migrateData(data: AppData): Promise<AppData> {
+  const migrated = {
       ...data,
       animes: (data.animes ?? []).filter((anime) => !legacyAnimeIds.has(anime.id)),
       collections: (data.collections ?? [])
@@ -159,31 +176,32 @@ export async function seedData(): Promise<AppData> {
       users: data.users.map((user) => founderAccounts.some((founder) => founder.email === user.email.toLowerCase())
         ? { ...user, customId: user.customId ?? user.id, bannerSize: user.bannerSize ?? "wide", emailVerified: user.emailVerified ?? true, twoFactorEnabled: user.twoFactorEnabled ?? false, role: "founder" as const, watching: user.watching.filter((id) => !legacyAnimeIds.has(id)), toWatch: user.toWatch.filter((id) => !legacyAnimeIds.has(id)), watched: user.watched.filter((id) => !legacyAnimeIds.has(id)), favorites: user.favorites ?? [], watchHistory: user.watchHistory ?? [] }
         : { ...user, customId: user.customId ?? user.id, bannerSize: user.bannerSize, emailVerified: user.emailVerified ?? false, twoFactorEnabled: user.twoFactorEnabled ?? false, role: String(user.role) === "user" ? "free user" as const : user.role, watching: user.watching.filter((id) => !legacyAnimeIds.has(id)), toWatch: user.toWatch.filter((id) => !legacyAnimeIds.has(id)), watched: user.watched.filter((id) => !legacyAnimeIds.has(id)), favorites: user.favorites ?? [], watchHistory: user.watchHistory ?? [] })
-    };
-    for (const founder of founderAccounts) {
-      if (!migrated.users.some((user) => user.email.toLowerCase() === founder.email)) {
-        migrated.users.push({
-          id: makeId("user"),
-          customId: founder.username.toLowerCase().replaceAll(" ", "-"),
-          email: founder.email,
-          username: founder.username,
-          role: "founder",
-          passwordHash: await sha256(founder.password),
-          emailVerified: true,
-          twoFactorEnabled: false,
-          avatarUrl: gravatar(founder.email),
-          bannerSize: "wide",
-          watching: [],
-          toWatch: [],
-          watched: [],
-          favorites: [],
-          watchHistory: []
-        });
-      }
+  };
+  for (const founder of founderAccounts) {
+    if (!migrated.users.some((user) => user.email.toLowerCase() === founder.email)) {
+      migrated.users.push({
+        id: makeId("user"),
+        customId: founder.username.toLowerCase().replaceAll(" ", "-"),
+        email: founder.email,
+        username: founder.username,
+        role: "founder",
+        passwordHash: await sha256(founder.password),
+        emailVerified: true,
+        twoFactorEnabled: false,
+        avatarUrl: gravatar(founder.email),
+        bannerSize: "wide",
+        watching: [],
+        toWatch: [],
+        watched: [],
+        favorites: [],
+        watchHistory: []
+      });
     }
-    saveData(migrated);
-    return migrated;
   }
+  return migrated;
+}
+
+async function createDefaultData(): Promise<AppData> {
   const users: User[] = await Promise.all(founderAccounts.map(async (founder, index) => ({
     id: index === 0 ? "founder" : makeId("user"),
     customId: founder.username.toLowerCase().replaceAll(" ", "-"),
@@ -202,12 +220,12 @@ export async function seedData(): Promise<AppData> {
     watchHistory: []
   })));
   const data: AppData = { animes: starterAnime, users, collections: starterCollections, news: starterNews, settings: defaultSettings, ai: defaultAi, ads: defaultAds, database: defaultDatabase, discord: defaultDiscord, email: defaultEmail, apiKeys: [], adAnalytics: defaultAdAnalytics, adLogs: [], auditLogs: [], unlocks: [] };
-  saveData(data);
   return data;
 }
 
 export function saveData(data: AppData) {
   localStorage.setItem(DATA_KEY, JSON.stringify(data));
+  fetch("/api/data", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).catch(() => {});
 }
 
 export function getSession(): Session | null {

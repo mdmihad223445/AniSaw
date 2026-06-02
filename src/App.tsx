@@ -253,7 +253,7 @@ export default function App() {
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [profileTab, setProfileTab] = useState<"watching" | "toWatch" | "watched">("watching");
-  const [message, setMessage] = useState("");
+  const [message, setRawMessage] = useState("");
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [animeToSave, setAnimeToSave] = useState("");
   const [smartSearchOpen, setSmartSearchOpen] = useState(false);
@@ -344,9 +344,14 @@ export default function App() {
     return () => window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
   }, []);
 
+  const setMessage = (value: string) => {
+    setRawMessage("");
+    window.setTimeout(() => setRawMessage(value), 0);
+  };
+
   useEffect(() => {
     if (!message) return;
-    const timer = window.setTimeout(() => setMessage(""), 3200);
+    const timer = window.setTimeout(() => setRawMessage(""), 3200);
     return () => window.clearTimeout(timer);
   }, [message]);
 
@@ -490,7 +495,7 @@ export default function App() {
   return (
     <>
       <Nav page={page} go={go} search={search} setSearch={setSearch} smartResults={smartResults} smartSearchOpen={smartSearchOpen} setSmartSearchOpen={setSmartSearchOpen} user={currentUser} settings={data.settings} installApp={installApp} openModal={setModal} logout={logout} />
-      {message && <button className={/wrong|failed|fail|canceled|locked|early|error/i.test(message) ? "toast error" : "toast success"} onClick={() => setMessage("")}>{message}</button>}
+      {message && <button className={/wrong|failed|fail|canceled|locked|early|error/i.test(message) ? "toast error" : "toast success"} onClick={() => setRawMessage("")}>{message}</button>}
       <main>
         {page === "home" && <Home animes={data.animes} collections={data.collections} settings={data.settings} go={go} addUserList={addUserList} />}
         {page === "catalog" && <Catalog animes={filtered} go={go} />}

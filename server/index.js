@@ -1,5 +1,5 @@
 import http from "node:http";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import nodemailer from "nodemailer";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..", "dist");
+const databaseFile = path.resolve(__dirname, "..", "database.db");
 const port = Number(process.env.PORT || 8080);
 
 let discordStatus = "Offline";
@@ -191,6 +192,32 @@ const server = http.createServer(async (req, res) => {
     if (req.url === "/api/health") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (req.url === "/api/data" && req.method === "GET") {
+      try {
+        const body = await readFile(databaseFile, "utf8");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(body);
+      } catch {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "No database file yet." }));
+      }
+      return;
+    }
+
+    if (req.url === "/api/data" && req.method === "POST") {
+      try {
+        const body = await readJson(req);
+        await mkdir(path.dirname(databaseFile), { recursive: true });
+        await writeFile(databaseFile, JSON.stringify(body, null, 2), "utf8");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      } catch (error) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: error?.message || "Database save failed" }));
+      }
       return;
     }
 
