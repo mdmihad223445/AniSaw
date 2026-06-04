@@ -1,7 +1,7 @@
-import { starterAnime, starterCollections, starterNews } from "./data";
 import type { AdsConfig, AdAnalytics, AiConfig, DatabaseConfig, DiscordConfig, EmailConfig, FooterLink, AppData, Session, SiteSettings, User } from "./types";
 
 const DATA_KEY = "anisaw:data";
+const DATA_BACKUP_KEY = "anisaw:data:backup";
 const SESSION_KEY = "anisaw:session";
 const legacyAnimeIds = new Set([
   "chainsaw-man",
@@ -58,8 +58,10 @@ export const defaultAds: AdsConfig = {
 };
 export const defaultDatabase: DatabaseConfig = {
   mode: "LocalStorage",
-  mongoUri: "",
-  databaseName: "",
+  mongoHost: "cluster0.fopxnwe.mongodb.net",
+  mongoUsername: "shadabkan76_db_user",
+  mongoPassword: "",
+  databaseName: "anisaw",
   collectionPrefix: "anisaw"
 };
 export const defaultEmail: EmailConfig = {
@@ -129,20 +131,87 @@ export function gravatar(email: string) {
   return `https://www.gravatar.com/avatar/${hash}?d=identicon&s=160`;
 }
 
+function parseLegacyMongoUri(uri?: string) {
+  if (!uri || !uri.startsWith("mongodb+srv://")) return null;
+  try {
+    const cleaned = uri.replace("mongodb+srv://", "");
+    const [creds, hostPart] = cleaned.split("@");
+    const [username = "", password = ""] = creds.split(":");
+    const host = hostPart?.split("/")[0]?.split("?")[0] || defaultDatabase.mongoHost;
+    return {
+      mongoHost: host,
+      mongoUsername: decodeURIComponent(username || defaultDatabase.mongoUsername),
+      mongoPassword: decodeURIComponent(password || "")
+    };
+  } catch {
+    return null;
+  }
+}
+
+function episodeCount(data: AppData) {
+  return (data.animes ?? []).reduce((total, anime) =>
+    total + (anime.seasons ?? []).reduce((seasonTotal, season) =>
+      seasonTotal + (season.parts ?? []).reduce((partTotal, part) => partTotal + (part.episodes ?? []).length, 0), 0), 0);
+}
+
+function dataScore(data: AppData | null) {
+  if (!data) return -1;
+  const settings = data.settings ?? defaultSettings;
+  const discord = data.discord ?? defaultDiscord;
+  const email = data.email ?? defaultEmail;
+  const ads = data.ads ?? defaultAds;
+  const database = data.database ?? defaultDatabase;
+  const ai = data.ai ?? defaultAi;
+  const nonFounderUsers = (data.users ?? []).filter((user) => !founderAccounts.some((founder) => founder.email === user.email.toLowerCase())).length;
+  const customSettings =
+    settings.siteName !== defaultSettings.siteName ||
+    settings.faviconUrl ||
+    settings.appIconUrl ||
+    settings.heroBanners?.length ||
+    settings.heroBannerUrl ||
+    settings.footerLinks?.some((link) => link.enabled || link.url) ||
+    settings.termsText !== defaultSettings.termsText;
+  return (data.animes ?? []).length * 1000
+    + episodeCount(data) * 100
+    + (data.collections ?? []).length * 150
+    + (data.news ?? []).length * 80
+    + nonFounderUsers * 60
+    + ((data.apiKeys ?? []).length * 60)
+    + ((data.auditLogs ?? []).length > 0 ? 40 : 0)
+    + (customSettings ? 500 : 0)
+    + (discord.enabled || discord.botToken || discord.channelId || discord.messageTemplate !== defaultDiscord.messageTemplate ? 500 : 0)
+    + (email.enabled || email.smtpHost || email.smtpUser ? 400 : 0)
+    + (ads.enabled || ads.providerScript || ads.rewardedUnitId ? 300 : 0)
+    + (database.mode === "MongoDB" || database.mongoHost || database.mongoUsername || database.mongoPassword ? 300 : 0)
+    + (ai.openRouterKey ? 300 : 0);
+}
+
+function chooseBestData(candidates: AppData[]) {
+  return candidates
+    .filter(Boolean)
+    .sort((a, b) => dataScore(b) - dataScore(a) || (b._savedAt ?? 0) - (a._savedAt ?? 0))[0];
+}
+
 export async function seedData(): Promise<AppData> {
+  const found = localStorage.getItem(DATA_KEY);
+  const backup = localStorage.getItem(DATA_BACKUP_KEY);
+  const localData = found ? await migrateData(JSON.parse(found) as AppData) : null;
+  const backupData = backup ? await migrateData(JSON.parse(backup) as AppData) : null;
   try {
     const response = await fetch("/api/data", { cache: "no-store" });
     if (response.ok) {
-      const serverData = await response.json() as AppData;
-      localStorage.setItem(DATA_KEY, JSON.stringify(serverData));
-      return migrateData(serverData);
+      const serverData = await migrateData(await response.json() as AppData);
+      const chosen = chooseBestData([serverData, localData, backupData].filter(Boolean) as AppData[]);
+      localStorage.setItem(DATA_KEY, JSON.stringify(chosen));
+      localStorage.setItem(DATA_BACKUP_KEY, JSON.stringify(chosen));
+      if (dataScore(chosen) > dataScore(serverData) || (chosen._savedAt ?? 0) > (serverData._savedAt ?? 0)) saveData(chosen);
+      return chosen;
     }
   } catch {}
-  const found = localStorage.getItem(DATA_KEY);
-  if (found) {
-    const migrated = await migrateData(JSON.parse(found) as AppData);
-    saveData(migrated);
-    return migrated;
+  const fallback = chooseBestData([localData, backupData].filter(Boolean) as AppData[]);
+  if (fallback) {
+    saveData(fallback);
+    return fallback;
   }
   const data = await createDefaultData();
   saveData(data);
@@ -164,7 +233,13 @@ async function migrateData(data: AppData): Promise<AppData> {
       },
       ai: { ...defaultAi, ...(data.ai ?? {}) },
       ads: { ...defaultAds, ...(data.ads ?? {}) },
-      database: { ...defaultDatabase, ...(data.database ?? {}) },
+      database: {
+        ...defaultDatabase,
+        ...(data.database ?? {}),
+        ...(parseLegacyMongoUri((data.database as any)?.mongoUri) ?? {}),
+        databaseName: data.database?.databaseName || defaultDatabase.databaseName,
+        collectionPrefix: data.database?.collectionPrefix || defaultDatabase.collectionPrefix
+      },
       discord: { ...defaultDiscord, ...(data.discord ?? {}) },
       email: { ...defaultEmail, ...(data.email ?? {}) },
       apiKeys: data.apiKeys ?? [],
@@ -172,8 +247,8 @@ async function migrateData(data: AppData): Promise<AppData> {
       adLogs: data.adLogs ?? [],
       auditLogs: data.auditLogs ?? [],
       unlocks: data.unlocks ?? [],
-      news: (data.news ?? starterNews).filter((article) => !legacyNewsIds.has(article.id)),
-      users: data.users.map((user) => founderAccounts.some((founder) => founder.email === user.email.toLowerCase())
+      news: (data.news ?? []).filter((article) => !legacyNewsIds.has(article.id)),
+      users: (data.users ?? []).map((user) => founderAccounts.some((founder) => founder.email === user.email.toLowerCase())
         ? { ...user, customId: user.customId ?? user.id, bannerSize: user.bannerSize ?? "wide", emailVerified: user.emailVerified ?? true, twoFactorEnabled: user.twoFactorEnabled ?? false, role: "founder" as const, watching: user.watching.filter((id) => !legacyAnimeIds.has(id)), toWatch: user.toWatch.filter((id) => !legacyAnimeIds.has(id)), watched: user.watched.filter((id) => !legacyAnimeIds.has(id)), favorites: user.favorites ?? [], watchHistory: user.watchHistory ?? [] }
         : { ...user, customId: user.customId ?? user.id, bannerSize: user.bannerSize, emailVerified: user.emailVerified ?? false, twoFactorEnabled: user.twoFactorEnabled ?? false, role: String(user.role) === "user" ? "free user" as const : user.role, watching: user.watching.filter((id) => !legacyAnimeIds.has(id)), toWatch: user.toWatch.filter((id) => !legacyAnimeIds.has(id)), watched: user.watched.filter((id) => !legacyAnimeIds.has(id)), favorites: user.favorites ?? [], watchHistory: user.watchHistory ?? [] })
   };
@@ -219,13 +294,23 @@ async function createDefaultData(): Promise<AppData> {
     favorites: [],
     watchHistory: []
   })));
-  const data: AppData = { animes: starterAnime, users, collections: starterCollections, news: starterNews, settings: defaultSettings, ai: defaultAi, ads: defaultAds, database: defaultDatabase, discord: defaultDiscord, email: defaultEmail, apiKeys: [], adAnalytics: defaultAdAnalytics, adLogs: [], auditLogs: [], unlocks: [] };
+  const data: AppData = { animes: [], users, collections: [], news: [], settings: defaultSettings, ai: defaultAi, ads: defaultAds, database: defaultDatabase, discord: defaultDiscord, email: defaultEmail, apiKeys: [], adAnalytics: defaultAdAnalytics, adLogs: [], auditLogs: [], unlocks: [] };
   return data;
 }
 
 export function saveData(data: AppData) {
-  localStorage.setItem(DATA_KEY, JSON.stringify(data));
-  fetch("/api/data", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).catch(() => {});
+  const previous = localStorage.getItem(DATA_KEY);
+  if (previous) {
+    try {
+      const previousData = JSON.parse(previous) as AppData;
+      if (dataScore(previousData) >= dataScore(data)) localStorage.setItem(DATA_BACKUP_KEY, previous);
+    } catch {}
+  }
+  const stamped: AppData = { ...data, _savedAt: Date.now() };
+  localStorage.setItem(DATA_KEY, JSON.stringify(stamped));
+  localStorage.setItem(DATA_BACKUP_KEY, JSON.stringify(stamped));
+  fetch("/api/data", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(stamped) }).catch(() => {});
+  return stamped;
 }
 
 export function getSession(): Session | null {

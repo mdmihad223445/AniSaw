@@ -16,9 +16,9 @@ body { min-height: 100vh; background: var(--bg); color: var(--text); font-family
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; border: 0; color: inherit; }
 button:disabled { cursor: not-allowed; opacity: .45; }
-img { display: block; max-width: 100%; }
-img.loading { opacity: .28; background: linear-gradient(110deg, #111 8%, #1b1b1b 18%, #111 33%); background-size: 200% 100%; animation: image-shimmer 1s linear infinite; }
-img.loaded { opacity: 1; transition: opacity .18s ease-out; }
+img { display: block; max-width: 100%; image-orientation: from-image; }
+img.image-loading { opacity: .86; background: linear-gradient(110deg, #111 8%, #1b1b1b 18%, #111 33%); background-size: 200% 100%; animation: image-shimmer 1s linear infinite; }
+img.image-loaded { opacity: 1; transition: opacity .18s ease-out; }
 @keyframes image-shimmer { to { background-position-x: -200%; } }
 main { min-height: calc(100vh - var(--nav-h)); padding-top: var(--nav-h); }
 .loading { min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text); }
@@ -54,6 +54,35 @@ main { min-height: calc(100vh - var(--nav-h)); padding-top: var(--nav-h); }
 .nav-user { display: flex; align-items: center; gap: 10px; }
 .avatar-button { width: 36px; height: 36px; border-radius: 50%; overflow: hidden; background: var(--surface2); border: 1px solid var(--border); }
 .avatar-button img { width: 100%; height: 100%; object-fit: cover; }
+.role-badge {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 28px; padding: 4px 10px;
+  border: 1px solid var(--border); border-radius: 999px; background: #101010; color: var(--text);
+  font-size: 12px; font-weight: 900; line-height: 1; vertical-align: middle;
+}
+.role-badge img {
+  width: 15px; height: 15px; object-fit: contain; flex: 0 0 auto; filter: invert(1) brightness(1.4);
+}
+.role-badge svg {
+  width: 12px; height: 12px; color: #f6c65d; flex: 0 0 auto;
+}
+.role-badge-founder {
+  border-color: color-mix(in srgb, #f6c65d 42%, var(--border));
+  background: linear-gradient(135deg, #17120a, #0e0b07);
+  color: #f7d58a;
+}
+.role-badge-founder .role-crown {
+  margin-right: 2px;
+}
+.role-badge-founder span:last-child {
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0;
+  line-height: 1;
+}
+.role-crown {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; color: #f6c65d;
+}
 .profile-menu-wrap { position: relative; }
 .profile-menu {
   position: absolute; top: calc(100% + 10px); right: 0; z-index: 90; width: 190px; display: grid; gap: 5px;
@@ -115,10 +144,10 @@ main { min-height: calc(100vh - var(--nav-h)); padding-top: var(--nav-h); }
 .anime-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px; }
 .anime-card, .carousel-item {
   position: relative; overflow: hidden; border-radius: var(--radius); background: var(--surface); text-align: left;
-  transition: transform .2s, box-shadow .2s;
+  transition: transform .2s, box-shadow .2s; aspect-ratio: 2 / 3; min-height: 0;
 }
 .anime-card:hover, .carousel-item:hover { transform: translateY(-3px) scale(1.015); box-shadow: 0 12px 28px rgba(0,0,0,.45); }
-.anime-card img, .carousel-item img { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; }
+.anime-card > img, .carousel-item > img, .poster-lock { width: 100%; height: 100%; aspect-ratio: 2 / 3; object-fit: cover; object-position: center; transform: none; image-orientation: from-image; }
 .carousel-item { flex: 0 0 140px; }
 .card-info {
   position: absolute; left: 0; right: 0; bottom: 0; display: grid; gap: 2px;
@@ -292,6 +321,17 @@ main { min-height: calc(100vh - var(--nav-h)); padding-top: var(--nav-h); }
   background: #000; border: 1px solid #202020; border-radius: var(--radius); box-shadow: 0 18px 50px rgba(0,0,0,.5);
 }
 .player-container.locked .main-video { filter: blur(12px) brightness(.42); pointer-events: none; }
+.player-preview-overlay {
+  position: absolute; inset: 0; z-index: 0; background-size: cover; background-position: center; background-repeat: no-repeat;
+  filter: blur(18px) brightness(.55) saturate(.9); transform: scale(1.08);
+}
+.player-center-action {
+  position: absolute; inset: 0; z-index: 7; margin: auto; width: 128px; height: 128px; display: grid; place-items: center;
+  border-radius: 999px; background: rgba(0,0,0,.62); border: 1px solid color-mix(in srgb, var(--accent) 40%, rgba(255,255,255,.14));
+  color: var(--white); font-size: 16px; font-weight: 900; letter-spacing: 0;
+  box-shadow: 0 18px 44px rgba(0,0,0,.44);
+}
+.player-center-action:hover { background: color-mix(in srgb, var(--accent) 18%, rgba(0,0,0,.62)); }
 .main-video, .embed-frame, .jw-player-host { width: 100%; height: 100%; display: block; background: #000; border: 0; }
 .embed-player-wrap { width: 100%; height: 100%; }
 .player-placeholder { height: 100%; display: grid; place-items: center; color: var(--muted); }
@@ -474,12 +514,20 @@ main { min-height: calc(100vh - var(--nav-h)); padding-top: var(--nav-h); }
 }
 .lang-btns button { background: #0f0f0f; }
 .anime-image-preview {
-  display: grid; grid-template-columns: minmax(0, 1fr) 90px minmax(160px, .5fr); gap: 12px; align-items: center;
+  display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; align-items: center;
   padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: #090909;
 }
-.anime-image-preview img:first-child { width: 100%; height: 150px; object-fit: cover; border-radius: 8px; }
-.anime-image-preview img:nth-child(2) { width: 90px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 8px; }
-.anime-image-preview span { display: block; color: var(--muted); margin-top: 4px; line-height: 1.45; }
+.anime-image-preview img { width: 120px; height: auto; aspect-ratio: 2 / 3; object-fit: cover; object-position: center; border-radius: 8px; transform: none; }
+.anime-image-preview span, .anime-banner-preview span { display: block; color: var(--muted); margin-top: 4px; line-height: 1.45; }
+.anime-banner-preview {
+  display: grid; gap: 12px; padding: 12px; border: 1px solid var(--border);
+  border-radius: var(--radius); background: #090909;
+}
+.anime-banner-preview-img {
+  width: 100%; aspect-ratio: 16 / 9; min-height: 150px; border-radius: 8px;
+  background-size: cover; background-position: center; background-repeat: no-repeat;
+  border: 1px solid rgba(255,255,255,.08);
+}
 
 .settings-layout {
   min-height: calc(100vh - var(--nav-h)); padding-top: var(--nav-h); display: grid; grid-template-columns: 260px minmax(0, 1fr); background: #030303;
@@ -664,6 +712,7 @@ button.site-preview { padding: 0; color: inherit; text-align: left; cursor: poin
 .ai-chat { display: grid; align-content: start; gap: 10px; max-height: 520px; overflow: auto; padding-right: 4px; }
 .ai-message { border: 1px solid var(--border); border-radius: var(--radius); padding: 11px 12px; background: rgba(255,255,255,.035); }
 .ai-message.user { border-color: rgba(74,222,128,.35); background: rgba(74,222,128,.08); }
+.ai-message.success { border-color: rgba(34,197,94,.55); background: rgba(34,197,94,.14); }
 .ai-message strong { display: block; margin-bottom: 5px; color: var(--accent); font-size: 12px; }
 .ai-message p { white-space: pre-wrap; color: var(--text); margin: 0; line-height: 1.55; }
 .ai-input-row { display: grid; grid-template-columns: 1fr auto; gap: 10px; }
@@ -692,7 +741,9 @@ button.site-preview { padding: 0; color: inherit; text-align: left; cursor: poin
   background: var(--white); border: 1px solid var(--border); transition: transform .18s, opacity .18s;
 }
 .footer-socials a:hover { transform: translateY(-2px); opacity: .9; }
-.footer-socials img { width: 19px; height: 19px; object-fit: contain; }
+.footer-socials img { width: 19px; height: 19px; object-fit: contain; filter: none; }
+.icon-btn img { width: 16px; height: 16px; object-fit: contain; filter: invert(1) brightness(1.4); }
+.role-badge-founder .role-crown svg { filter: none; }
 .footer-link-editor { display: grid; grid-template-columns: 170px 1fr; gap: 10px; align-items: center; margin-bottom: 10px; }
 .footer-link-editor label { display: flex; align-items: center; gap: 8px; color: var(--text); }
 .footer-link-editor input[type="text"], .footer-link-editor input:not([type]) { min-height: 40px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); padding: 9px 11px; }

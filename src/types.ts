@@ -139,6 +139,7 @@ export type NewsArticle = {
   time: string;
   image: string;
   body: string[];
+  pinned?: boolean;
 };
 
 export type Session = {
@@ -146,6 +147,7 @@ export type Session = {
 };
 
 export type AppData = {
+  _savedAt?: number;
   animes: Anime[];
   users: User[];
   collections: Collection[];
@@ -207,7 +209,9 @@ export type UnlockSession = {
 
 export type DatabaseConfig = {
   mode: "LocalStorage" | "MongoDB";
-  mongoUri: string;
+  mongoHost: string;
+  mongoUsername: string;
+  mongoPassword: string;
   databaseName: string;
   collectionPrefix: string;
 };
