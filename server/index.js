@@ -3,7 +3,6 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import crypto from "node:crypto";
 import { Client, GatewayIntentBits } from "discord.js";
 import nodemailer from "nodemailer";
 import { MongoClient } from "mongodb";
@@ -15,185 +14,54 @@ const port = Number(process.env.PORT || 8080);
 
 let discordStatus = "Offline";
 let discordClient = null;
-const otpStore = new Map();
 let mongoClient = null;
-const founderAccounts = [
-  { email: "mdmihad929016@gmail.com", password: "prOgAmEer@&$_2", username: "Founder Mihad" },
-  { email: "shadowpeakkk929016@gmail.com", password: "Shadowisthebiggestgayofalltime", username: "Founder ShadowPeak" }
-];
-
-function makeId(prefix) {
-  return `${prefix}-${Math.random().toString(36).slice(2, 8)}-${Date.now().toString(36)}`;
-}
-
-function sha256(text) {
-  return crypto.createHash("sha256").update(text).digest("hex");
-}
-
-function createDefaultAppData() {
-  const users = founderAccounts.map((founder, index) => ({
-    id: index === 0 ? "founder" : makeId("user"),
-    customId: founder.username.toLowerCase().replaceAll(" ", "-"),
-    email: founder.email,
-    username: founder.username,
-    role: "founder",
-    passwordHash: sha256(founder.password),
-    emailVerified: true,
-    twoFactorEnabled: false,
-    avatarUrl: "",
-    bannerSize: "wide",
-    watching: [],
-    toWatch: [],
-    watched: [],
-    favorites: [],
-    watchHistory: []
-  }));
-  return {
-    _savedAt: Date.now(),
-    animes: [],
-    users,
-    collections: [],
-    news: [],
-    database: {
-      mode: "LocalStorage",
-      mongoHost: "cluster0.fopxnwe.mongodb.net",
-      mongoUsername: "shadabkan76_db_user",
-      mongoPassword: "",
-      databaseName: "anisaw",
-      collectionPrefix: "anisaw"
-    },
-    apiKeys: [],
-    adLogs: [],
-    auditLogs: [],
-    unlocks: []
-  };
-}
-
-function countEpisodes(data) {
-  return (data?.animes || []).reduce((total, anime) =>
-    total + (anime.seasons || []).reduce((seasonTotal, season) =>
-      seasonTotal + (season.parts || []).reduce((partTotal, part) => partTotal + (part.episodes || []).length, 0), 0), 0);
-}
-
-function dataScore(data) {
-  if (!data) return -1;
-  const founderEmails = new Set(founderAccounts.map((account) => account.email));
-  const nonFounderUsers = (data.users || []).filter((user) => !founderEmails.has(String(user.email || "").toLowerCase())).length;
-  const settings = data.settings || {};
-  const discord = data.discord || {};
-  const email = data.email || {};
-  const ads = data.ads || {};
-  const database = data.database || {};
-  const ai = data.ai || {};
-  const customSettings =
-    settings.siteName ||
-    settings.faviconUrl ||
-    settings.appIconUrl ||
-    settings.heroBannerUrl ||
-    settings.heroBanners?.length ||
-    settings.footerLinks?.some?.((link) => link.enabled || link.url) ||
-    settings.termsText;
-  return (data.animes || []).length * 1000
-    + countEpisodes(data) * 100
-    + (data.collections || []).length * 150
-    + (data.news || []).length * 80
-    + nonFounderUsers * 60
-    + (data.apiKeys || []).length * 60
-    + ((data.auditLogs || []).length ? 40 : 0)
-    + (customSettings ? 500 : 0)
-    + (discord.enabled || discord.botToken || discord.channelId ? 500 : 0)
-    + (email.enabled || email.smtpHost || email.smtpUser ? 400 : 0)
-    + (ads.enabled || ads.providerScript || ads.rewardedUnitId ? 300 : 0)
-    + (database.mode === "MongoDB" || database.mongoHost || database.mongoUsername || database.mongoPassword || database.mongoUri ? 300 : 0)
-    + (ai.openRouterKey ? 300 : 0);
-}
-
-function protectedMerge(existing, incoming) {
-  if (!existing) return incoming;
-  const merged = { ...incoming };
-  for (const key of ["animes", "collections", "news", "users", "apiKeys", "adLogs", "auditLogs", "unlocks"]) {
-    if ((!Array.isArray(merged[key]) || merged[key].length === 0) && Array.isArray(existing[key]) && existing[key].length > 0) {
-      merged[key] = existing[key];
-    }
-  }
-  for (const key of ["settings", "discord", "email", "ads", "database", "ai", "adAnalytics"]) {
-    if ((!merged[key] || Object.keys(merged[key]).length === 0) && existing[key]) merged[key] = existing[key];
-  }
-  if (existing.database || incoming.database) {
-    merged.database = {
-      ...(existing.database || {}),
-      ...(incoming.database || {}),
-      mongoHost: incoming.database?.mongoHost || existing.database?.mongoHost || "cluster0.fopxnwe.mongodb.net",
-      mongoUsername: incoming.database?.mongoUsername || existing.database?.mongoUsername || "shadabkan76_db_user",
-      mongoPassword: incoming.database?.mongoPassword || existing.database?.mongoPassword || "",
-      databaseName: incoming.database?.databaseName || existing.database?.databaseName || "anisaw",
-      collectionPrefix: incoming.database?.collectionPrefix || existing.database?.collectionPrefix || "anisaw"
-    };
-  }
-  merged._savedAt = Math.max(incoming?._savedAt || 0, existing?._savedAt || 0, Date.now());
-  return merged;
-}
-
-async function getMongoCollection(config) {
-  const legacyUri = config?.mongoUri || "";
-  const host = config?.mongoHost || (legacyUri.includes("@") ? legacyUri.split("@")[1].split("/")[0].split("?")[0] : "cluster0.fopxnwe.mongodb.net");
-  const username = encodeURIComponent(config?.mongoUsername || (legacyUri.includes("mongodb+srv://") ? legacyUri.replace("mongodb+srv://", "").split(":")[0] : "shadabkan76_db_user"));
-  const password = encodeURIComponent(config?.mongoPassword || (legacyUri.includes("@") ? decodeURIComponent(legacyUri.replace("mongodb+srv://", "").split(":")[1].split("@")[0]) : ""));
-  const mongoUri = `mongodb+srv://${username}:${password}@${host}/?appName=Cluster0`;
-  if (!mongoClient) mongoClient = new MongoClient(mongoUri);
-  else if (mongoClient.s?.url !== mongoUri) mongoClient = new MongoClient(mongoUri);
-  await mongoClient.connect();
-  const db = mongoClient.db(config.databaseName || "anisaw");
-  return db.collection(`${config.collectionPrefix || "anisaw"}_appdata`);
-}
-
-async function readDatabaseFile() {
-  if (!existsSync(databaseFile)) {
-    const data = createDefaultAppData();
-    await writeAppData(data);
-    return data;
-  }
-  const body = (await readFile(databaseFile, "utf8")).replace(/^\uFEFF/, "");
-  return JSON.parse(body);
-}
-
-async function readAppData() {
-  const fileData = await readDatabaseFile();
-  if (fileData?.database?.mode === "MongoDB" && (fileData.database.mongoHost || fileData.database.mongoUsername || fileData.database.mongoPassword || fileData.database.mongoUri)) {
-    try {
-      const collection = await getMongoCollection(fileData.database);
-      const record = await collection.findOne({ _id: "main" });
-      if (record?.data) return record.data;
-    } catch (error) {
-      console.log("Mongo read failed, using database.db:", error?.message || error);
-    }
-  }
-  return fileData;
-}
-
-async function writeAppData(data) {
-  let existing = null;
-  if (existsSync(databaseFile)) {
-    try {
-      existing = JSON.parse((await readFile(databaseFile, "utf8")).replace(/^\uFEFF/, ""));
-    } catch {}
-  }
-  const incoming = { ...data, _savedAt: data?._savedAt || Date.now() };
-  const stamped = existing && dataScore(existing) > dataScore(incoming)
-    ? protectedMerge(existing, incoming)
-    : incoming;
-  await mkdir(path.dirname(databaseFile), { recursive: true });
-  await writeFile(databaseFile, JSON.stringify(stamped, null, 2), "utf8");
-  if (stamped?.database?.mode === "MongoDB" && (stamped.database.mongoHost || stamped.database.mongoUsername || stamped.database.mongoPassword || stamped.database.mongoUri)) {
-    const collection = await getMongoCollection(stamped.database);
-    await collection.updateOne({ _id: "main" }, { $set: { data: stamped, updatedAt: new Date() } }, { upsert: true });
-  }
-}
+let mongoKey = "";
+const otpStore = new Map();
 
 async function readJson(req) {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+}
+
+async function getMongoCollection(config) {
+  if (!config?.mongoUri || !config?.databaseName) return null;
+  const key = `${config.mongoUri}|${config.databaseName}`;
+  if (!mongoClient || mongoKey !== key) {
+    if (mongoClient) await mongoClient.close().catch(() => {});
+    mongoClient = new MongoClient(config.mongoUri);
+    await mongoClient.connect();
+    mongoKey = key;
+  }
+  return mongoClient.db(config.databaseName).collection(`${config.collectionPrefix || "anisaw"}_appdata`);
+}
+
+async function readLocalData() {
+  const body = await readFile(databaseFile, "utf8");
+  return JSON.parse(body);
+}
+
+async function readStoredData() {
+  const localData = await readLocalData();
+  if (localData?.database?.mode === "MongoDB") {
+    const collection = await getMongoCollection(localData.database);
+    const record = await collection?.findOne({ _id: "appdata" });
+    if (record?.data) return record.data;
+  }
+  return localData;
+}
+
+async function writeStoredData(data) {
+  await mkdir(path.dirname(databaseFile), { recursive: true });
+  await writeFile(databaseFile, JSON.stringify(data, null, 2), "utf8");
+  if (data?.database?.mode === "MongoDB") {
+    const collection = await getMongoCollection(data.database);
+    await collection?.updateOne(
+      { _id: "appdata" },
+      { $set: { data, updatedAt: new Date() } },
+      { upsert: true }
+    );
+  }
 }
 
 const mime = {
@@ -372,7 +240,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.url === "/api/data" && req.method === "GET") {
       try {
-        const data = await readAppData();
+        const data = await readStoredData();
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(data));
       } catch {
@@ -385,9 +253,9 @@ const server = http.createServer(async (req, res) => {
     if (req.url === "/api/data" && req.method === "POST") {
       try {
         const body = await readJson(req);
-        await writeAppData(body);
+        await writeStoredData(body);
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: true }));
+        res.end(JSON.stringify({ ok: true, mode: body?.database?.mode || "LocalStorage" }));
       } catch (error) {
         res.writeHead(400, { "content-type": "application/json" });
         res.end(JSON.stringify({ ok: false, error: error?.message || "Database save failed" }));

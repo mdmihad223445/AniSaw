@@ -18,10 +18,6 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith("/api/")) {
-    event.respondWith(fetch(event.request, { cache: "no-store" }));
-    return;
-  }
   if (url.pathname.endsWith("manifest.webmanifest") || url.protocol === "blob:") {
     event.respondWith(fetch(event.request, { cache: "no-store" }));
     return;

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { languageOptions } from "./data";
 import type { AdsConfig, Anime, ApiPermission, AppData, Episode, EpisodeSource, LanguageOption, NewsArticle, Part, Season, SiteSettings, User, UserRole, AuditAction } from "./types";
-import { defaultAi, getSession, gravatar, makeId, saveData, seedData, setSession, sha256 } from "./storage";
+import { getSession, gravatar, makeId, saveData, seedData, setSession, sha256 } from "./storage";
 
 type Page = "home" | "catalog" | "news" | "collections" | "collectionView" | "profile" | "settings" | "anime" | "watch" | "article" | "admin" | "terms" | "sitemap" | "error";
+type AdminTab = "dashboard" | "users" | "anime" | "add" | "news" | "hero" | "ads" | "database" | "discord" | "email" | "api" | "footer" | "termsAdmin" | "aniAi" | "site" | "audit";
 type Modal = "login" | "signup" | "collection" | "saveCollection" | null;
 
 type BeforeInstallPromptEvent = Event & {
@@ -44,6 +45,12 @@ type AniListMedia = {
   tags?: { name: string }[];
   averageScore?: number;
   studios?: { nodes?: { name: string }[] };
+  isAdult?: boolean;
+};
+
+type AniListPageResult = {
+  pageInfo: { total?: number; currentPage?: number; lastPage?: number; hasNextPage?: boolean };
+  media: AniListMedia[];
 };
 
 const stripHtml = (text = "") => text.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").trim();
@@ -59,7 +66,9 @@ declare global {
 }
 
 function animeFromAniList(media: AniListMedia): Anime {
-  const genres = media.genres?.length ? media.genres : ["Action"];
+  const genres = media.isAdult
+    ? Array.from(new Set([...(media.genres?.length ? media.genres : ["Drama"]), "Hentai"]))
+    : media.genres?.length ? media.genres : ["Action"];
   return {
     ...blankAnime(),
     id: `anilist-${media.id}`,
@@ -82,46 +91,6 @@ function animeFromAniList(media: AniListMedia): Anime {
   };
 }
 
-type JikanAnimeMedia = {
-  mal_id: number;
-  title?: string;
-  title_english?: string;
-  title_japanese?: string;
-  year?: number;
-  type?: string;
-  status?: string;
-  synopsis?: string;
-  score?: number;
-  images?: { webp?: { large_image_url?: string }; jpg?: { large_image_url?: string } };
-  genres?: { name: string }[];
-  studios?: { name: string }[];
-  aired?: { from?: string };
-};
-
-function animeFromJikan(media: JikanAnimeMedia): Anime {
-  const genres = media.genres?.length ? media.genres.map((genre) => genre.name) : ["Action"];
-  const year = media.year || (media.aired?.from ? Number(media.aired.from.slice(0, 4)) : new Date().getFullYear());
-  const format = media.type === "Movie" ? "MOVIE" : media.type === "OVA" ? "OVA" : media.type === "ONA" ? "ONA" : media.type === "Special" ? "SPECIAL" : "TV";
-  return {
-    ...blankAnime(),
-    id: `mal-${media.mal_id}`,
-    malId: String(media.mal_id),
-    format,
-    season: "",
-    seasonYear: year,
-    title: media.title_english || media.title || media.title_japanese || `MAL ${media.mal_id}`,
-    year,
-    studio: media.studios?.[0]?.name || "",
-    genre: genres[0],
-    genres,
-    rating: media.score ? Number((media.score / 1.25).toFixed(1)) : 8,
-    status: media.status || "Unknown",
-    poster: media.images?.webp?.large_image_url || media.images?.jpg?.large_image_url || "",
-    banner: media.images?.webp?.large_image_url || media.images?.jpg?.large_image_url || "",
-    synopsis: stripHtml(media.synopsis)
-  };
-}
-
 const roleRank: Record<UserRole, number> = {
   "founder": 7,
   "co-founder": 6,
@@ -130,6 +99,118 @@ const roleRank: Record<UserRole, number> = {
   "staff": 3,
   "premium user": 2,
   "free user": 1
+};
+
+const allGenreOptions = [
+  "Action",
+  "Adventure",
+  "Fantasy",
+  "Sci-Fi",
+  "Comedy",
+  "Drama",
+  "Romance",
+  "Horror",
+  "Thriller",
+  "Mystery",
+  "Psychological",
+  "Isekai",
+  "Mecha",
+  "Slice of Life",
+  "Iyashikei",
+  "Sports",
+  "Cyberpunk",
+  "Harem",
+  "Reverse Harem",
+  "Supernatural",
+  "Historical",
+  "Military",
+  "Music",
+  "Parody",
+  "Hentai"
+];
+
+const genreAliases = new Map([
+  ["science fiction", "Sci-Fi"],
+  ["sci fi", "Sci-Fi"],
+  ["scifi", "Sci-Fi"],
+  ["healing", "Iyashikei"],
+  ["iyashikei", "Iyashikei"],
+  ["harem reverse harem", "Harem"],
+  ["reverse harem", "Reverse Harem"],
+  ["slice life", "Slice of Life"]
+]);
+
+const iconUrls = {
+  settings: "https://img.icons8.com/?size=100&id=83214&format=png&color=000000",
+  play: "https://img.icons8.com/?size=100&id=9978&format=png&color=000000",
+  pause: "https://img.icons8.com/?size=100&id=9987&format=png&color=000000",
+  stop: "https://img.icons8.com/?size=100&id=9984&format=png&color=000000",
+  crown: "https://img.icons8.com/?size=100&id=86727&format=png&color=000000",
+  members: "https://img.icons8.com/?size=100&id=22392&format=png&color=000000",
+  staff: "https://img.icons8.com/?size=100&id=102072&format=png&color=000000",
+  premium: "https://img.icons8.com/?size=100&id=61598&format=png&color=000000",
+  verified: "https://img.icons8.com/?size=100&id=98A4yZTt9abw&format=png&color=000000",
+  admin: "https://img.icons8.com/?size=100&id=ZdthOWHeUPYa&format=png&color=000000"
+};
+
+const roleLabel: Record<UserRole, string> = {
+  "founder": "Founder",
+  "co-founder": "Co Founder",
+  "owner": "Owner",
+  "admin": "Admin",
+  "staff": "Staff",
+  "premium user": "Premium User",
+  "free user": "Free User"
+};
+
+const roleIcon = (role: UserRole) => {
+  if (role === "admin") return iconUrls.admin;
+  if (role === "staff") return iconUrls.staff;
+  if (role === "premium user") return iconUrls.premium;
+  if (role === "free user") return iconUrls.members;
+  return iconUrls.crown;
+};
+
+const elevatedRoyalRoles = new Set<UserRole>(["founder", "co-founder", "owner"]);
+const slugify = (value: string) => value.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const animeSlug = (anime: Anime) => slugify(anime.title || anime.id) || anime.id;
+const animeMatchesSlug = (anime: Anime, value: string) => {
+  const decoded = decodeURIComponent(value);
+  return anime.id === decoded || animeSlug(anime) === slugify(decoded);
+};
+const seasonEpisodePath = (anime: Anime, episode?: Episode) => {
+  const found = anime.seasons.flatMap((season) => season.parts.flatMap((part) => part.episodes.map((ep) => ({ season, ep })))).find((item) => item.ep.id === episode?.id);
+  return found ? `/watch/${encodeURIComponent(animeSlug(anime))}/season-${found.season.number}/episode-${found.ep.number}` : `/watch/${encodeURIComponent(animeSlug(anime))}`;
+};
+const adminPathForTab: Record<AdminTab, string> = {
+  dashboard: "/admin",
+  users: "/admin/user",
+  anime: "/admin/animelist",
+  add: "/admin/addanime",
+  news: "/admin/news",
+  hero: "/admin/hero",
+  ads: "/admin/ads",
+  database: "/admin/database",
+  discord: "/admin/discord",
+  email: "/admin/email",
+  api: "/admin/api",
+  footer: "/admin/footer",
+  termsAdmin: "/admin/terms",
+  aniAi: "/admin/ai",
+  site: "/admin/site",
+  audit: "/admin/logs"
+};
+const adminTabFromPath = (path = window.location.pathname): AdminTab => {
+  const slug = path.split("/")[2]?.toLowerCase() || "";
+  if (["user", "users"].includes(slug)) return "users";
+  if (["animelist", "anime", "anime-list"].includes(slug)) return "anime";
+  if (["addanime", "add-anime", "add"].includes(slug)) return "add";
+  if (slug === "ai") return "aniAi";
+  if (slug === "terms") return "termsAdmin";
+  if (["logs", "audit"].includes(slug)) return "audit";
+  if (slug === "site") return "site";
+  if (slug in adminPathForTab) return slug as AdminTab;
+  return "dashboard";
 };
 
 const canBypassAds = (role?: UserRole) => !!role && roleRank[role] >= roleRank["premium user"];
@@ -181,120 +262,12 @@ const blankNews = (): NewsArticle => ({
 });
 
 const footerIcons: Record<SiteSettings["footerLinks"][number]["id"], string> = {
-  youtube: "/assets/icons/youtube.png",
-  discord: "/assets/icons/discord.png",
-  telegram: "/assets/icons/telegram.png",
-  instagram: "/assets/icons/instagram.png",
-  facebook: "/assets/icons/facebook.png"
+  youtube: "https://img.icons8.com/?size=100&id=NgVx6SS0Wbjb&format=png&color=000000",
+  discord: "https://img.icons8.com/?size=100&id=99290&format=png&color=000000",
+  telegram: "https://img.icons8.com/?size=100&id=lUktdBVdL4Kb&format=png&color=000000",
+  instagram: "https://img.icons8.com/?size=100&id=32309&format=png&color=000000",
+  facebook: "https://img.icons8.com/?size=100&id=118467&format=png&color=000000"
 };
-
-const roleIcons: Record<UserRole, string> = {
-  founder: "/assets/founder.png",
-  "co-founder": "/assets/icons/founder-role.png",
-  owner: "/assets/icons/founder-role.png",
-  admin: "/assets/icons/admin.png",
-  staff: "/assets/icons/staff.png",
-  "premium user": "/assets/icons/premium-user.png",
-  "free user": "/assets/icons/members.png"
-};
-
-const roleDisplay = (role: UserRole) =>
-  role === "co-founder"
-    ? "Co-Founder"
-    : role === "premium user"
-      ? "Premium User"
-      : role === "free user"
-        ? "Free User"
-        : role.charAt(0).toUpperCase() + role.slice(1);
-
-const animeGenreOptions = [
-  "Action",
-  "Adventure",
-  "Fantasy",
-  "Sci-Fi",
-  "Comedy",
-  "Drama",
-  "Romance",
-  "Horror",
-  "Thriller",
-  "Mystery",
-  "Psychological",
-  "Isekai",
-  "Mecha",
-  "Slice of Life",
-  "Iyashikei",
-  "Sports",
-  "Cyberpunk",
-  "Harem / Reverse Harem",
-  "Supernatural",
-  "Historical",
-  "Military",
-  "Music",
-  "Parody",
-  "Hentai"
-] as const;
-
-function normalizeGenreLabel(value: string) {
-  const cleaned = value.trim().toLowerCase().replace(/\s+/g, " ");
-  const aliases: Record<string, string> = {
-    "sci fi": "Sci-Fi",
-    "science fiction": "Sci-Fi",
-    "slice of life": "Slice of Life",
-    "iyashikei (healing)": "Iyashikei",
-    "iyashikei": "Iyashikei",
-    "harem": "Harem / Reverse Harem",
-    "reverse harem": "Harem / Reverse Harem",
-    "harem / reverse harem": "Harem / Reverse Harem",
-    "super natural": "Supernatural"
-  };
-  return aliases[cleaned] || animeGenreOptions.find((genre) => genre.toLowerCase() === cleaned) || value.trim();
-}
-
-function parseAniAiImportCommand(command: string) {
-  const clean = command.trim().replace(/\s+/g, " ");
-  const hasAniList = /anilist/i.test(clean);
-  const hasMAL = /myanimelist|(?:\bmal\b)/i.test(clean);
-  const source = hasAniList && hasMAL ? "both" : hasMAL ? "mal" : hasAniList ? "anilist" : "both";
-  if (/^(add|import|sync)\s+(all\s+)?anime(s)?(\s+from\s+(anilist|myanimelist|mal))?$/i.test(clean) || /^(add|import|sync)\s+all\s+anime(s)?/i.test(clean)) {
-    return { mode: "all" as const, source };
-  }
-  const countGenre = clean.match(/^(?:add|import|sync)\s+(\d+)\s+(.+?)\s+anime(?:s)?(?:\s+from\s+(?:anilist|myanimelist|mal))?$/i);
-  if (countGenre) {
-    const limit = Number(countGenre[1]);
-    const genre = normalizeGenreLabel(countGenre[2].replace(/\b(?:animes?|titles?|records?|shows?)\b/i, "").trim());
-    return { mode: "count" as const, limit: Number.isFinite(limit) && limit > 0 ? limit : 10, genre: genre || undefined, source };
-  }
-  const countOnly = clean.match(/^(?:add|import|sync)\s+(\d+)\s+anime(?:s)?(?:\s+from\s+(?:anilist|myanimelist|mal))?$/i);
-  if (countOnly) return { mode: "count" as const, limit: Number(countOnly[1]), genre: undefined, source };
-  return null;
-}
-
-function CrownIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M3 7l4.5 4 4.5-7 4.5 7L21 7l-2 10H5L3 7z" fill="currentColor" />
-      <path d="M6 19h12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function RoleBadge({ role, compact = false }: { role: UserRole; compact?: boolean }) {
-  const icon = roleIcons[role];
-  if (role === "founder") {
-    return (
-      <span className={`role-badge role-badge-founder${compact ? " compact" : ""}`} title="Founder">
-        <span className="role-crown"><CrownIcon /></span>
-        <span>Founder</span>
-      </span>
-    );
-  }
-  return (
-    <span className={`role-badge role-badge-${role.replace(/\s+/g, "-")}${compact ? " compact" : ""}`} title={roleDisplay(role)}>
-      <img src={icon} alt="" />
-      <span>{roleDisplay(role)}</span>
-    </span>
-  );
-}
 
 const adProviders: AdsConfig["provider"][] = ["Google Ad Manager", "Adsterra", "Monetag", "PropellerAds", "Unity Ads", "AppLovin", "IronSource", "Vungle", "Start.io"];
 
@@ -309,8 +282,6 @@ function readUpload(file: File, onLoad: (url: string) => void) {
   reader.onload = () => onLoad(String(reader.result));
   reader.readAsDataURL(file);
 }
-
-const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
 function profilePath(user: User) {
   return `/profile/${encodeURIComponent(user.customId || user.username)}`;
@@ -362,60 +333,6 @@ function preloadImage(src?: string) {
   img.src = src;
 }
 
-type AdminTab = "dashboard" | "users" | "anime" | "add" | "news" | "hero" | "ads" | "database" | "discord" | "email" | "api" | "footer" | "termsAdmin" | "aniAi" | "site" | "audit";
-type SettingsTab = "account" | "security";
-
-function normalizeAdminTab(section = ""): AdminTab {
-  return (section === "user" || section === "users" ? "users"
-    : section === "ai" || section === "aniAi" ? "aniAi"
-    : section === "anime" ? "anime"
-    : section === "add" ? "add"
-    : section === "news" ? "news"
-    : section === "hero" ? "hero"
-    : section === "ads" ? "ads"
-    : section === "database" ? "database"
-    : section === "discord" ? "discord"
-    : section === "email" ? "email"
-    : section === "api" ? "api"
-    : section === "footer" ? "footer"
-    : section === "terms" || section === "termsAdmin" ? "termsAdmin"
-    : section === "audit" ? "audit"
-    : section === "site" ? "site"
-    : "dashboard") as AdminTab;
-}
-
-function adminPathForTab(tab: AdminTab) {
-  return tab === "aniAi" ? "ai" : tab === "termsAdmin" ? "terms" : tab;
-}
-
-function resolveRoute(path: string, search: string, animes: Anime[]) {
-  const sharedCollection = new URLSearchParams(search).get("collection");
-  if (path === "/" || path === "/home") return { page: "home" as const };
-  if (path === "/catalog") return { page: "catalog" as const };
-  if (path === "/news") return { page: "news" as const };
-  if (path === "/collections") return { page: "collections" as const };
-  if (path === "/profile") return { page: "profile" as const };
-  if (path.startsWith("/profile/")) return { page: "profile" as const, activeId: decodeURIComponent(path.split("/").pop() || "") };
-  if (path === "/settings" || path.startsWith("/settings/")) return { page: "settings" as const, settingsTab: path.endsWith("/security") ? "security" as const : "account" as const };
-  if (path === "/admin" || path.startsWith("/admin/")) {
-    const section = decodeURIComponent(path.split("/").pop() || "");
-    return { page: "admin" as const, adminTab: normalizeAdminTab(section) };
-  }
-  if (path.startsWith("/collection/")) return { page: "collectionView" as const, activeId: decodeURIComponent(path.split("/").pop() || "") };
-  if (path.startsWith("/watch/")) {
-    const [, , animeId = "", episodeId = ""] = path.split("/");
-    return { page: "watch" as const, watchAnimeId: decodeURIComponent(animeId), watchEpisodeId: decodeURIComponent(episodeId) };
-  }
-  if (path.startsWith("/anime/")) {
-    const slug = decodeURIComponent(path.split("/").pop() || "");
-    return { page: animes.some((anime) => anime.id === slug || anime.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") === slug) ? "anime" as const : "error" as const, activeId: slug };
-  }
-  if (sharedCollection) return { page: "collectionView" as const, activeId: sharedCollection };
-  if (path === "/terms") return { page: "terms" as const };
-  if (path === "/sitemap") return { page: "sitemap" as const };
-  return { page: "error" as const };
-}
-
 function loadJwPlayer() {
   if (window.jwplayer) return Promise.resolve();
   if (window.__jwPromise) return window.__jwPromise;
@@ -438,13 +355,23 @@ function loadJwPlayer() {
 }
 
 function FastImage({ src, alt, className, eager = false }: { src?: string; alt: string; className?: string; eager?: boolean }) {
+  const imageRef = useRef<HTMLImageElement | null>(null);
   const [ready, setReady] = useState(false);
   const [currentSrc, setCurrentSrc] = useState(src || fallbackImage);
   useEffect(() => {
     setReady(false);
     setCurrentSrc(src || fallbackImage);
   }, [src]);
-  return <img className={`${className ?? ""} ${ready ? "image-loaded" : "image-loading"}`} src={currentSrc || fallbackImage} alt={alt} loading={eager ? "eager" : "lazy"} decoding="async" fetchPriority={eager ? "high" : "auto"} onLoad={() => setReady(true)} onError={() => { setCurrentSrc(fallbackImage); setReady(true); }} />;
+  useEffect(() => {
+    const image = imageRef.current;
+    if (image?.complete && image.naturalWidth > 0) setReady(true);
+  }, [currentSrc]);
+  return <img ref={imageRef} className={`${className ?? ""} ${ready ? "loaded" : "loading"}`} src={currentSrc || fallbackImage} alt={alt} loading={eager ? "eager" : "lazy"} decoding="async" fetchPriority={eager ? "high" : "auto"} onLoad={() => setReady(true)} onError={() => { setCurrentSrc(fallbackImage); setReady(true); }} />;
+}
+
+function RoleBadge({ role, verified = false }: { role: UserRole; verified?: boolean }) {
+  const icon = roleIcon(role);
+  return <span className={`role-badge role-${role.replace(/\s+/g, "-")}`}>{elevatedRoyalRoles.has(role) && icon !== iconUrls.crown && <img src={iconUrls.crown} alt="" />}<img src={icon} alt="" /><span>{roleLabel[role]}</span>{verified && <img src={iconUrls.verified} alt="Verified" />}</span>;
 }
 
 export default function App() {
@@ -457,8 +384,6 @@ export default function App() {
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [profileTab, setProfileTab] = useState<"watching" | "toWatch" | "watched">("watching");
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("account");
-  const [adminTab, setAdminTab] = useState<AdminTab>("dashboard");
   const [message, setRawMessage] = useState("");
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [animeToSave, setAnimeToSave] = useState("");
@@ -469,28 +394,60 @@ export default function App() {
     seedData().then((loaded) => {
       setData(loaded);
       setSessionUserId(getSession()?.userId ?? null);
-      const resolved = resolveRoute(window.location.pathname, window.location.search, loaded.animes);
-      setPage(resolved.page);
-      if (resolved.activeId) setActiveId(resolved.activeId);
-      if (resolved.watchAnimeId || resolved.watchEpisodeId) setWatchIds({ animeId: resolved.watchAnimeId ?? "", episodeId: resolved.watchEpisodeId ?? "" });
-      setAdminTab(resolved.adminTab ?? "dashboard");
-      setSettingsTab(resolved.settingsTab ?? "account");
+      const sharedCollection = new URLSearchParams(window.location.search).get("collection");
+      const path = window.location.pathname;
+      const findAnimeBySlug = (value: string) => loaded.animes.find((anime) => animeMatchesSlug(anime, value));
+      if (path === "/" || path === "/home") setPage("home");
+      else if (path === "/catalog") setPage("catalog");
+      else if (path === "/news") setPage("news");
+      else if (path === "/collections" || path === "/collection") setPage("collections");
+      else if (path === "/admin" || path.startsWith("/admin/")) setPage("admin");
+      else if (path.startsWith("/profile/")) {
+        setActiveId(decodeURIComponent(path.split("/").pop() || ""));
+        setPage("profile");
+      } else if (path === "/profile") {
+        setPage("profile");
+      } else if (path === "/settings") {
+        setPage("settings");
+      } else if (path.startsWith("/collection/")) {
+        setActiveId(decodeURIComponent(path.split("/").pop() || ""));
+        setPage("collectionView");
+      } else if (path.startsWith("/anime/")) {
+        const slug = decodeURIComponent(path.split("/").pop() || "");
+        setActiveId(slug);
+        setPage(findAnimeBySlug(slug) ? "anime" : "error");
+      } else if (path.startsWith("/watch/")) {
+        const [, , rawAnimeSlug = "", maybeSeason = "", maybeEpisode = ""] = path.split("/");
+        const anime = findAnimeBySlug(rawAnimeSlug);
+        const seasonNumber = Number(decodeURIComponent(maybeSeason).replace(/^season-?/i, "")) || undefined;
+        const episodeToken = decodeURIComponent(maybeEpisode || maybeSeason).replace(/^episode-?/i, "");
+        const episodes = anime?.seasons
+          .filter((season) => !seasonNumber || season.number === seasonNumber)
+          .flatMap((season) => season.parts)
+          .flatMap((part) => part.episodes) ?? [];
+        const episode = episodes.find((item) => item.id === decodeURIComponent(maybeEpisode || maybeSeason) || String(item.number) === episodeToken);
+        if (anime && episode) {
+          setWatchIds({ animeId: anime.id, episodeId: episode.id });
+          setPage("watch");
+        } else {
+          setPage("error");
+        }
+      } else if (sharedCollection) {
+        setActiveId(sharedCollection);
+        setPage("collectionView");
+      } else if (path === "/terms") setPage("terms");
+      else if (path === "/sitemap") setPage("sitemap");
+      else {
+        const anime = findAnimeBySlug(path.slice(1));
+        if (anime) {
+          setActiveId(animeSlug(anime));
+          setPage("anime");
+        } else {
+          setPage("error");
+        }
+      }
     });
   }, []);
-
-  useEffect(() => {
-    const onPop = () => {
-      if (!data) return;
-      const resolved = resolveRoute(window.location.pathname, window.location.search, data.animes);
-      setPage(resolved.page);
-      if (resolved.activeId !== undefined) setActiveId(resolved.activeId);
-      if (resolved.watchAnimeId || resolved.watchEpisodeId) setWatchIds({ animeId: resolved.watchAnimeId ?? "", episodeId: resolved.watchEpisodeId ?? "" });
-      setAdminTab(resolved.adminTab ?? "dashboard");
-      setSettingsTab(resolved.settingsTab ?? "account");
-    };
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, [data]);
 
   useEffect(() => {
     if (!data) return;
@@ -560,30 +517,22 @@ export default function App() {
   const isAdmin = canUseAdmin(currentUser?.role);
 
   function commit(next: AppData) {
-    const saved = saveData(next);
-    setData(saved);
+    setData(next);
+    saveData(next);
   }
 
   function go(next: Page, id = "") {
     setPage(next);
-    const adminTabId = next === "admin" ? normalizeAdminTab(id) : null;
     if (id) {
       if (next === "article") setArticleId(id);
-      else if (next === "admin" && adminTabId) setAdminTab(adminTabId);
-      else if (next === "settings") setSettingsTab(id as SettingsTab);
       else setActiveId(id);
     }
     const path = next === "home" ? "/home"
-      : next === "anime" && id ? `/anime/${encodeURIComponent(id)}`
+      : next === "anime" && id ? `/${encodeURIComponent(animeSlug(data?.animes.find((anime) => anime.id === id || animeMatchesSlug(anime, id)) ?? ({ id, title: id } as Anime)))}`
       : next === "collectionView" && id ? `/collection/${encodeURIComponent(id)}`
+      : next === "collections" ? "/collection"
       : next === "profile" && id ? `/profile/${encodeURIComponent(id)}`
       : next === "profile" ? "/profile"
-      : next === "settings" && id ? `/settings/${encodeURIComponent(id)}`
-      : next === "settings" ? "/settings"
-      : next === "watch" && id ? `/watch/${encodeURIComponent(id.split("/")[0] || "")}/${encodeURIComponent(id.split("/")[1] || "")}`
-      : next === "watch" ? (watchIds.animeId && watchIds.episodeId ? `/watch/${encodeURIComponent(watchIds.animeId)}/${encodeURIComponent(watchIds.episodeId)}` : "/watch")
-      : next === "admin" && adminTabId && adminTabId !== "dashboard" ? `/admin/${encodeURIComponent(adminPathForTab(adminTabId))}`
-      : next === "admin" ? "/admin"
       : next === "terms" ? "/terms"
       : next === "sitemap" ? "/sitemap"
       : next === "error" ? window.location.pathname
@@ -655,7 +604,6 @@ export default function App() {
   }
 
   function logout() {
-    if (!window.confirm("Log out of your account?")) return;
     setSessionUserId(null);
     setSession(null);
     go("home");
@@ -690,13 +638,13 @@ export default function App() {
     setModal("saveCollection");
   }
 
-  if (!data) return <div className="loading">Loading Anisaw...</div>;
+  if (!data) return <div className="app-loading">Loading Anisaw...</div>;
 
   const filtered = data.animes.filter((a) => a.title.toLowerCase().includes(search.toLowerCase()));
   const smartResults = search.trim()
     ? data.animes.filter((a) => a.title.toLowerCase().includes(search.toLowerCase())).slice(0, 6)
     : [];
-  const activeAnime = data.animes.find((a) => a.id === activeId || a.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") === activeId) ?? data.animes[0];
+  const activeAnime = data.animes.find((a) => animeMatchesSlug(a, activeId));
   const watchAnime = data.animes.find((a) => a.id === watchIds.animeId);
   const watchEpisode = watchAnime?.seasons.flatMap((s) => s.parts).flatMap((p) => p.episodes).find((e) => e.id === watchIds.episodeId);
   const activeArticle = data.news.find((n) => n.id === articleId) ?? data.news[0];
@@ -714,11 +662,11 @@ export default function App() {
         {page === "collections" && <Collections data={data} currentUser={currentUser} commit={commit} openModal={setModal} setMessage={setMessage} />}
         {page === "collectionView" && <CollectionView collection={activeCollection} animes={data.animes} go={go} setMessage={setMessage} />}
         {page === "profile" && <Profile user={profileUser} viewer={currentUser} animes={data.animes} tab={profileTab} setTab={setProfileTab} go={go} logout={logout} setMessage={setMessage} />}
-        {page === "settings" && <Settings user={currentUser} emailConfig={data.email} isAdmin={isAdmin} updateUser={updateUser} go={go} logout={logout} setMessage={setMessage} tab={settingsTab} setTab={setSettingsTab} />}
-        {page === "anime" && (activeAnime ? <AnimeDetail anime={activeAnime} related={data.animes.filter((a) => a.genre === activeAnime.genre && a.id !== activeAnime.id)} go={go} addUserList={addUserList} saveToCollection={openSaveCollection} startWatch={(episodeId) => { setWatchIds({ animeId: activeAnime.id, episodeId }); go("watch", `${activeAnime.id}/${episodeId}`); }} /> : <EmptyContent title="Empty library" text="No anime added yet. Add anime from the admin panel first." />)}
-        {page === "watch" && <Watch data={data} commit={commit} user={currentUser} anime={watchAnime} episode={watchEpisode} recommendations={getRecommendations(data.animes, currentUser, watchAnime)} startWatch={(episodeId) => watchAnime && (setWatchIds({ animeId: watchAnime.id, episodeId }), go("watch", `${watchAnime.id}/${episodeId}`))} go={go} setMessage={setMessage} />}
+        {page === "settings" && <Settings user={currentUser} emailConfig={data.email} isAdmin={isAdmin} updateUser={updateUser} go={go} logout={logout} setMessage={setMessage} />}
+        {page === "anime" && (activeAnime ? <AnimeDetail anime={activeAnime} related={data.animes.filter((a) => a.genre === activeAnime.genre && a.id !== activeAnime.id)} go={go} addUserList={addUserList} saveToCollection={openSaveCollection} startWatch={(episodeId) => { const episode = activeAnime.seasons.flatMap((s) => s.parts).flatMap((p) => p.episodes).find((item) => item.id === episodeId); setWatchIds({ animeId: activeAnime.id, episodeId }); window.history.pushState(null, "", seasonEpisodePath(activeAnime, episode)); window.scrollTo(0, 0); }} /> : <EmptyContent title="Empty library" text="No anime has been added yet." centered />)}
+        {page === "watch" && <Watch data={data} commit={commit} user={currentUser} anime={watchAnime} episode={watchEpisode} recommendations={getRecommendations(data.animes, currentUser, watchAnime)} startWatch={(episodeId) => { if (!watchAnime) return; const episode = watchAnime.seasons.flatMap((s) => s.parts).flatMap((p) => p.episodes).find((item) => item.id === episodeId); setWatchIds({ animeId: watchAnime.id, episodeId }); window.history.pushState(null, "", seasonEpisodePath(watchAnime, episode)); window.scrollTo(0, 0); }} go={go} setMessage={setMessage} />}
         {page === "article" && (activeArticle ? <Article article={activeArticle} articles={data.news} go={go} /> : <EmptyContent title="No news added yet" text="Add news from the admin panel first." />)}
-        {page === "admin" && <Admin data={data} commit={commit} currentUser={currentUser} allowed={isAdmin} setMessage={setMessage} go={go} tab={adminTab} setTab={setAdminTab} />}
+        {page === "admin" && (isAdmin ? <Admin data={data} commit={commit} currentUser={currentUser} allowed={isAdmin} setMessage={setMessage} /> : <NoAdminAccess go={go} />)}
         {page === "terms" && <Terms settings={data.settings} />}
         {page === "sitemap" && <Sitemap data={data} go={go} />}
         {page === "error" && <ErrorPage go={go} />}
@@ -726,7 +674,7 @@ export default function App() {
       <Footer settings={data.settings} go={go} />
       {modal === "login" && <AuthModal mode="login" users={data.users} emailConfig={data.email} close={() => setModal(null)} switchMode={() => setModal("signup")} login={login} signup={signup} />}
       {modal === "signup" && <AuthModal mode="signup" users={data.users} emailConfig={data.email} close={() => setModal(null)} switchMode={() => setModal("login")} login={login} signup={signup} />}
-      {modal === "collection" && <CollectionModal data={data} commit={commit} close={() => setModal(null)} setMessage={setMessage} />}
+      {modal === "collection" && <CollectionModal data={data} commit={commit} close={() => setModal(null)} />}
       {modal === "saveCollection" && <SaveToCollectionModal data={data} animeId={animeToSave} commit={commit} close={() => setModal(null)} setMessage={setMessage} />}
     </>
   );
@@ -783,7 +731,7 @@ function Home({ animes, collections, settings, go, addUserList }: { animes: Anim
     preloadImage(heroImage);
     slides.slice(0, 3).forEach((item) => preloadImage(item.imageUrl || animes.find((anime) => anime.id === item.animeId)?.banner));
   }, [heroImage, slides.length, animes]);
-  if (!hero) return <EmptyContent title="Empty library" text="No anime has been added yet." />;
+  if (!hero) return <EmptyContent title="Build your anime library" text="Use the admin panel to add anime, hero banners, news, and collections." />;
   return (
     <section>
       <div className={`home-hero hero-size-${settings.heroBannerSize || "leaderboard"}`}>
@@ -854,8 +802,7 @@ function Catalog({ animes, go }: { animes: Anime[]; go: (p: Page, id?: string) =
 
 function News({ articles, go }: { articles: NewsArticle[]; go: (p: Page, id?: string) => void }) {
   if (!articles.length) return <EmptyContent title="No news added yet" text="Add news from the admin panel." />;
-  const sorted = [...articles].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
-  const [hero, ...cards] = sorted;
+  const [hero, ...cards] = articles;
   return <div className="page-shell"><div className="page-title-section"><h1>News</h1></div><button className="news-hero" onClick={() => go("article", hero.id)}><img src={hero.image} alt={hero.title} /><span><small>{hero.time}</small><strong>{hero.title}</strong></span></button><div className="news-grid">{cards.map((n) => <button className="news-card" key={n.id} onClick={() => go("article", n.id)}><img src={n.image} alt={n.title} /><span><small>{n.time}</small><strong>{n.title}</strong></span></button>)}</div></div>;
 }
 
@@ -902,9 +849,7 @@ function CollectionCard({ collection, animes }: { collection: AppData["collectio
 
 function Profile({ user, viewer, animes, tab, setTab, go, logout, setMessage }: { user: User | null; viewer: User | null; animes: Anime[]; tab: "watching" | "toWatch" | "watched"; setTab: (t: "watching" | "toWatch" | "watched") => void; go: (p: Page, id?: string) => void; logout: () => void; setMessage: (v: string) => void }) {
   if (!user) return <Gate />;
-  const existingAnimeIds = new Set(animes.map((anime) => anime.id));
-  const listIds = (key: "watching" | "toWatch" | "watched") => user[key].filter((id) => existingAnimeIds.has(id));
-  const ids = listIds(tab);
+  const ids = user[tab];
   const shareProfile = async () => {
     const url = `${location.origin}${profilePath(user)}`;
     try {
@@ -916,10 +861,12 @@ function Profile({ user, viewer, animes, tab, setTab, go, logout, setMessage }: 
   };
   const historyAnime = new Set(user.watchHistory.map((item) => item.animeId)).size;
   const ownProfile = viewer?.id === user.id;
-  return <div><div className={`profile-banner profile-banner-${user.bannerSize || "wide"} ${user.bannerUrl ? "" : "empty"}`}>{user.bannerUrl ? <img src={user.bannerUrl} alt="" /> : <span>No profile banner yet</span>}</div><div className="profile-info-row"><img className="profile-avatar" src={user.avatarUrl || gravatar(user.email)} alt={user.username} /><div><h1>{user.fullName || user.username}</h1><p>@{user.username} - <RoleBadge role={user.role} compact /></p><button className="btn-outline" onClick={shareProfile}>Share Profile</button></div></div><div className="profile-tabs">{(["watching", "toWatch", "watched"] as const).map((t) => <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>{t} <span>{listIds(t).length}</span></button>)}</div><section className="profile-content"><div className="metric-grid"><div><strong>{historyAnime}</strong><span>Anime watched</span></div><div><strong>{user.watchHistory.length}</strong><span>Episodes watched</span></div><div><strong>{user.favorites.filter((id) => existingAnimeIds.has(id)).length}</strong><span>Favorites</span></div></div><h2 className="section-label">Watch History</h2><div className="admin-table">{user.watchHistory.slice(0, 12).map((item) => { const anime = animes.find((a) => a.id === item.animeId); return <div className="admin-table-row" key={`${item.episodeId}-${item.updatedAt}`}><span>{anime?.title ?? "Deleted anime"}<small>{item.completed ? "Completed" : `${Math.floor(item.progress)}s watched`}</small></span><small>{new Date(item.updatedAt).toLocaleString()}</small></div>; })}</div><div className="anime-grid">{ids.map((id) => animes.find((a) => a.id === id)).filter(Boolean).map((a) => <AnimeCard key={a!.id} anime={a!} go={go} />)}</div></section></div>;
+  const savedAnime = ids.map((id) => animes.find((a) => a.id === id)).filter(Boolean) as Anime[];
+  return <div><div className={`profile-banner profile-banner-${user.bannerSize || "wide"} ${user.bannerUrl ? "" : "empty"}`}>{user.bannerUrl ? <img src={user.bannerUrl} alt="" /> : <span>No profile banner yet</span>}</div><div className="profile-info-row"><img className="profile-avatar" src={user.avatarUrl || gravatar(user.email)} alt={user.username} /><div><h1>{user.fullName || user.username}</h1><div className="profile-role-line"><span>@{user.username}</span><RoleBadge role={user.role} verified={!!user.emailVerified} /></div><button className="btn-outline" onClick={shareProfile}>Share Profile</button></div></div><div className="profile-tabs">{(["watching", "toWatch", "watched"] as const).map((t) => <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>{t} <span>{user[t].length}</span></button>)}</div><section className="profile-content"><div className="metric-grid"><div><strong>{historyAnime}</strong><span>Anime watched</span></div><div><strong>{user.watchHistory.length}</strong><span>Episodes watched</span></div><div><strong>{user.favorites.length}</strong><span>Favorites</span></div></div><h2 className="section-label">Watch History</h2><div className="admin-table">{user.watchHistory.slice(0, 12).map((item) => { const anime = animes.find((a) => a.id === item.animeId); return <div className="admin-table-row" key={`${item.episodeId}-${item.updatedAt}`}><span>{anime?.title ?? "Deleted anime"}<small>{item.completed ? "Completed" : `${Math.floor(item.progress)}s watched`}</small></span><small>{new Date(item.updatedAt).toLocaleString()}</small></div>; })}</div>{savedAnime.length ? <div className="anime-grid">{savedAnime.map((a) => <AnimeCard key={a.id} anime={a} go={go} />)}</div> : <EmptyContent title="Empty library" text="Saved anime will show here." centered />}{ownProfile && <div className="profile-bottom-actions"><button className="danger" onClick={logout}>Log Out</button></div>}</section></div>;
 }
 
-function Settings({ user, emailConfig, isAdmin, updateUser, go, logout, setMessage, tab, setTab }: { user: User | null; emailConfig: AppData["email"]; isAdmin: boolean; updateUser: (p: Partial<User>) => void; go: (p: Page, id?: string) => void; logout: () => void; setMessage: (v: string) => void; tab: SettingsTab; setTab: (tab: SettingsTab) => void }) {
+function Settings({ user, emailConfig, isAdmin, updateUser, go, logout, setMessage }: { user: User | null; emailConfig: AppData["email"]; isAdmin: boolean; updateUser: (p: Partial<User>) => void; go: (p: Page, id?: string) => void; logout: () => void; setMessage: (v: string) => void }) {
+  const [tab, setTab] = useState<"account" | "security">("account");
   const [username, setUsername] = useState(user?.username ?? "");
   const [fullName, setFullName] = useState(user?.fullName ?? "");
   const [avatarUrl, setAvatarUrl] = useState(user?.avatarUrl ?? "");
@@ -972,7 +919,7 @@ function Settings({ user, emailConfig, isAdmin, updateUser, go, logout, setMessa
     updateUser({ twoFactorEnabled: true, twoFactorSecret });
     setMessage("Saved changes successfully.");
   };
-  return <div className="settings-layout"><aside className="settings-sidebar"><h1>Settings</h1><button className={tab === "account" ? "active" : ""} onClick={() => { setTab("account"); go("settings"); }}>Account info</button><button className={tab === "security" ? "active" : ""} onClick={() => { setTab("security"); go("settings", "security"); }}>Security info</button>{isAdmin && <button onClick={() => go("admin")}>Admin panel</button>}<button className="danger-link" onClick={logout}>LogOut</button></aside><section className="settings-content">{tab === "account" ? <div className="settings-card"><h2>Account info</h2><div className="settings-avatar-row"><img src={avatarUrl || gravatar(user.email)} alt={username} /><div className="avatar-choice-row"><button className="change-btn" onClick={() => setAvatarUrl(gravatar(user.email))}>Use gravatar</button><button className="change-btn" onClick={() => setAvatarUrl("")}>Use custom avatar</button></div></div><label className="field"><span>Custom avatar image link</span><input value={avatarUrl} onChange={(e) => setAvatarUrl(e.target.value)} placeholder="https://... supports gif too" /></label><CropUpload label="Upload / crop avatar" aspect={1} onDone={setAvatarUrl} /><label className="field"><span>Profile banner image / gif link</span><input value={bannerUrl} onChange={(e) => setBannerUrl(e.target.value)} placeholder="https://.../banner.gif" /></label><CropUpload label="Upload / crop profile banner" aspect={32 / 10} onDone={setBannerUrl} /><label className="field"><span>Profile banner size</span><select value={bannerSize} onChange={(e) => setBannerSize(e.target.value as User["bannerSize"])}><option value="compact">Compact 320 x 100</option><option value="wide">Wide full banner</option><option value="cinema">Cinema banner</option><option value="full">Full page banner</option></select></label><button type="button" className={`settings-banner-preview profile-banner profile-banner-${bannerSize || "wide"} ${bannerUrl ? "" : "empty"}`} onClick={() => bannerUrl && setCropBannerSrc(bannerUrl)}>{bannerUrl ? <img src={bannerUrl} alt="" /> : <span>No banner selected</span>}</button>{cropBannerSrc && <ImageCropModal src={cropBannerSrc} aspect={32 / 10} onDone={setBannerUrl} onClose={() => setCropBannerSrc("")} />}<label className="field"><span>Username</span><input value={username} onChange={(e) => setUsername(e.target.value.toLowerCase())} /></label><label className="field"><span>Full name / nickname</span><input value={fullName} onChange={(e) => setFullName(e.target.value)} /></label><button className="settings-save-btn" onClick={saveAccount}>Save changes</button></div> : <div className="settings-card"><h2>Security info</h2><label className="field"><span>Email</span><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label><div className="settings-inline-actions"><button className="btn-outline" onClick={sendEmailCode}>Send code</button><input value={emailCode} onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="Email code" /><button className="btn-primary" onClick={verifyEmail}>Verify email</button></div><div className="settings-static-row"><span>Email verification</span><strong>{user.emailVerified ? "Verified" : "Not verified"}</strong></div><label className="field"><span>Existing password</span><input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></label><label className="field"><span>New password</span><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label><button className="btn-primary full" onClick={changePassword}>Change password</button><div className="twofa-box"><h3>Google Authenticator 2FA</h3><p>Secret: <code>{twoFactorSecret}</code></p><label className="field"><span>Authenticator code</span><input value={twoFactorCode} onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 digit code" /></label><button className="btn-outline" onClick={() => setTwoFactorSecret(`ANISAW-${makeId("2fa").toUpperCase()}`)}>Regenerate secret</button><button className="btn-primary" onClick={enable2FA}>{user.twoFactorEnabled ? "Update 2FA" : "Enable 2FA"}</button></div><button className="danger full" onClick={logout}>LogOut</button></div>}</section></div>;
+  return <div className="settings-layout"><aside className="settings-sidebar"><h1>Settings</h1><button className={tab === "account" ? "active" : ""} onClick={() => setTab("account")}>Account info</button><button className={tab === "security" ? "active" : ""} onClick={() => setTab("security")}>Security info</button>{isAdmin && <button onClick={() => go("admin")}>Admin panel</button>}<button className="danger-link" onClick={logout}>LogOut</button></aside><section className="settings-content">{tab === "account" ? <div className="settings-card"><h2>Account info</h2><div className="settings-avatar-row"><img src={avatarUrl || gravatar(user.email)} alt={username} /><div className="avatar-choice-row"><button className="change-btn" onClick={() => setAvatarUrl(gravatar(user.email))}>Use gravatar</button><button className="change-btn" onClick={() => setAvatarUrl("")}>Use custom avatar</button></div></div><label className="field"><span>Custom avatar image link</span><input value={avatarUrl} onChange={(e) => setAvatarUrl(e.target.value)} placeholder="https://... supports gif too" /></label><CropUpload label="Upload / crop avatar" aspect={1} onDone={setAvatarUrl} /><label className="field"><span>Profile banner image / gif link</span><input value={bannerUrl} onChange={(e) => setBannerUrl(e.target.value)} placeholder="https://.../banner.gif" /></label><CropUpload label="Upload / crop profile banner" aspect={32 / 10} onDone={setBannerUrl} /><label className="field"><span>Profile banner size</span><select value={bannerSize} onChange={(e) => setBannerSize(e.target.value as User["bannerSize"])}><option value="compact">Compact 320 x 100</option><option value="wide">Wide full banner</option><option value="cinema">Cinema banner</option><option value="full">Full page banner</option></select></label><button type="button" className={`settings-banner-preview profile-banner profile-banner-${bannerSize || "wide"} ${bannerUrl ? "" : "empty"}`} onClick={() => bannerUrl && setCropBannerSrc(bannerUrl)}>{bannerUrl ? <img src={bannerUrl} alt="" /> : <span>No banner selected</span>}</button>{cropBannerSrc && <ImageCropModal src={cropBannerSrc} aspect={32 / 10} onDone={setBannerUrl} onClose={() => setCropBannerSrc("")} />}<label className="field"><span>Username</span><input value={username} onChange={(e) => setUsername(e.target.value.toLowerCase())} /></label><label className="field"><span>Full name / nickname</span><input value={fullName} onChange={(e) => setFullName(e.target.value)} /></label><button className="settings-save-btn" onClick={saveAccount}>Save changes</button></div> : <div className="settings-card"><h2>Security info</h2><label className="field"><span>Email</span><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label><div className="settings-inline-actions"><button className="btn-outline" onClick={sendEmailCode}>Send code</button><input value={emailCode} onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="Email code" /><button className="btn-primary" onClick={verifyEmail}>Verify email</button></div><div className="settings-static-row"><span>Email verification</span><strong>{user.emailVerified ? "Verified" : "Not verified"}</strong></div><label className="field"><span>Existing password</span><input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></label><label className="field"><span>New password</span><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label><button className="btn-primary full" onClick={changePassword}>Change password</button><div className="twofa-box"><h3>Google Authenticator 2FA</h3><p>Secret: <code>{twoFactorSecret}</code></p><label className="field"><span>Authenticator code</span><input value={twoFactorCode} onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 digit code" /></label><button className="btn-outline" onClick={() => setTwoFactorSecret(`ANISAW-${makeId("2fa").toUpperCase()}`)}>Regenerate secret</button><button className="btn-primary" onClick={enable2FA}>{user.twoFactorEnabled ? "Update 2FA" : "Enable 2FA"}</button></div><button className="danger full" onClick={logout}>LogOut</button></div>}</section></div>;
 }
 
 function AnimeDetail({ anime, related, go, addUserList, saveToCollection, startWatch }: { anime: Anime; related: Anime[]; go: (p: Page, id?: string) => void; addUserList: (k: "watching" | "toWatch" | "watched", id: string) => void; saveToCollection: (animeId: string) => void; startWatch: (episodeId: string) => void }) {
@@ -999,8 +946,6 @@ function Watch({ data, commit, user, anime, episode, recommendations, startWatch
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [playerStarted, setPlayerStarted] = useState(false);
-  const [previewFrame, setPreviewFrame] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [seasonFilter, setSeasonFilter] = useState<number | "all">("all");
   const [autoNext, setAutoNext] = useState(true);
@@ -1008,11 +953,11 @@ function Watch({ data, commit, user, anime, episode, recommendations, startWatch
   const [adState, setAdState] = useState<"idle" | "required" | "playing" | "completed">("idle");
   const [adSeconds, setAdSeconds] = useState(0);
   const [adblockDetected, setAdblockDetected] = useState(false);
+  const [hasStarted, setHasStarted] = useState(false);
   const sources = episode?.sources ?? [];
   const visibleSources = sources.filter((s) => s.language === language);
   const source = sources.find((s) => s.url === sourceUrl) ?? visibleSources[0] ?? sources[0];
   const isEmbed = !!source && (source.url.includes("youtube.com") || source.url.includes("youtu.be") || source.url.includes("bilibili"));
-  const useNativeVideo = !!source && !isEmbed && (source.kind === "file" || source.url.startsWith("data:") || source.url.startsWith("blob:") || /\.(mp4|webm|ogg)(\?|#|$)/i.test(source.url));
   const seasons = anime?.seasons ?? [];
   const allEpisodes = seasons.flatMap((season) => season.parts.flatMap((part) => part.episodes.map((ep) => ({ ...ep, season, part }))));
   const episodeIndex = episode ? allEpisodes.findIndex((ep) => ep.id === episode.id) : -1;
@@ -1026,8 +971,6 @@ function Watch({ data, commit, user, anime, episode, recommendations, startWatch
   useEffect(() => {
     if (!sources.some((s) => s.url === sourceUrl)) setSourceUrl(sources[0]?.url ?? "");
     setQualityChoice("Auto");
-    setPlayerStarted(false);
-    setPreviewFrame(anime?.banner || anime?.poster || "");
   }, [episode?.id, sources, sourceUrl]);
   useEffect(() => {
     if (episode) setSeasonFilter(activeSeasonNumber);
@@ -1035,6 +978,7 @@ function Watch({ data, commit, user, anime, episode, recommendations, startWatch
   useEffect(() => {
     setAdState(adRequired ? "required" : "completed");
     setAdSeconds(0);
+    setHasStarted(false);
   }, [adRequired, episode?.id]);
   useEffect(() => {
     if (data.ads.antiAdblock) {
@@ -1052,7 +996,7 @@ function Watch({ data, commit, user, anime, episode, recommendations, startWatch
     } catch {}
   }, [speed, volume, source?.url]);
   useEffect(() => {
-    if (!jwHostRef.current || !source || isEmbed || useNativeVideo) return;
+    if (!jwHostRef.current || !source || isEmbed) return;
     let canceled = false;
     loadJwPlayer().then(() => {
       if (canceled || !jwHostRef.current || !window.jwplayer) return;
@@ -1074,7 +1018,6 @@ function Watch({ data, commit, user, anime, episode, recommendations, startWatch
       jwPlayerRef.current.on("bufferChange", onTimeUpdate);
       jwPlayerRef.current.on("play", () => setIsPlaying(true));
       jwPlayerRef.current.on("pause", () => setIsPlaying(false));
-      jwPlayerRef.current.on("firstFrame", () => setPreviewFrame(anime?.banner || anime?.poster || previewFrame));
       jwPlayerRef.current.on("complete", () => autoNext && nextEpisode ? setCountdown(5) : setMessage("Finished. No next episode."));
       jwPlayerRef.current.setVolume?.(Number(volume) * 100);
       jwPlayerRef.current.setPlaybackRate?.(Number(speed));
@@ -1084,52 +1027,11 @@ function Watch({ data, commit, user, anime, episode, recommendations, startWatch
       jwPlayerRef.current?.remove?.();
       jwPlayerRef.current = null;
     };
-  }, [isEmbed, useNativeVideo, source?.url, source?.kind]);
+  }, [isEmbed, source?.url, source?.kind]);
   useEffect(() => {
-    if (!jwPlayerRef.current || !source || isEmbed || useNativeVideo) return;
+    if (!jwPlayerRef.current || !source || isEmbed) return;
     jwPlayerRef.current.load?.([{ file: source.url, image: anime?.banner || anime?.poster || "" }]);
-  }, [source?.url, isEmbed, useNativeVideo]);
-  useEffect(() => {
-    if (!source || isEmbed) return;
-    let canceled = false;
-    const capturePreview = async () => {
-      const fallback = anime?.banner || anime?.poster || "";
-      setPreviewFrame(fallback);
-      if (!source.url || source.url.includes("youtube.com") || source.url.includes("youtu.be") || source.url.includes("bilibili")) return;
-      try {
-        const video = document.createElement("video");
-        video.crossOrigin = "anonymous";
-        video.preload = "auto";
-        video.muted = true;
-        video.playsInline = true;
-        video.src = source.url;
-        await video.play().catch(() => undefined);
-        await new Promise<void>((resolve, reject) => {
-          const done = () => resolve();
-          video.addEventListener("loadedmetadata", done, { once: true });
-          video.addEventListener("error", () => reject(new Error("preview")), { once: true });
-          window.setTimeout(() => resolve(), 1200);
-        });
-        video.currentTime = Math.min(1, Math.max(0, (video.duration || 2) * 0.03));
-        await new Promise<void>((resolve) => {
-          video.addEventListener("seeked", () => resolve(), { once: true });
-          window.setTimeout(() => resolve(), 1000);
-        });
-        const canvas = document.createElement("canvas");
-        canvas.width = video.videoWidth || 1280;
-        canvas.height = video.videoHeight || 720;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const frame = canvas.toDataURL("image/jpeg", 0.78);
-        if (!canceled) setPreviewFrame(frame || fallback);
-      } catch {
-        if (!canceled) setPreviewFrame(fallback);
-      }
-    };
-    void capturePreview();
-    return () => { canceled = true; };
-  }, [source?.url, isEmbed, anime?.banner, anime?.poster]);
+  }, [source?.url, isEmbed]);
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !user || !episode) return;
@@ -1167,8 +1069,16 @@ function Watch({ data, commit, user, anime, episode, recommendations, startWatch
     return () => window.clearTimeout(timer);
   }, [countdown, nextEpisode, startWatch]);
   if (!anime || !episode) return <div className="page-shell"><h1>Episode not found</h1></div>;
+  const savedProgress = user?.watchHistory.find((item) => item.episodeId === episode.id)?.progress ?? 0;
+  const startPlayback = () => {
+    setHasStarted(true);
+    window.setTimeout(() => {
+      if (adRequired && adState !== "completed") return;
+      if (jwPlayerRef.current) jwPlayerRef.current.play?.();
+      else videoRef.current?.play().catch(() => undefined);
+    }, 80);
+  };
   const togglePlay = () => {
-    setPlayerStarted(true);
     if (jwPlayerRef.current) {
       const state = jwPlayerRef.current.getState?.();
       if (state === "playing" || state === "buffering") jwPlayerRef.current.pause?.();
@@ -1261,7 +1171,7 @@ function Watch({ data, commit, user, anime, episode, recommendations, startWatch
             });
           }
           setAdState("completed");
-          setPlayerStarted(true);
+          setHasStarted(true);
           jwPlayerRef.current?.play?.();
           videoRef.current?.play().catch(() => undefined);
           return 25;
@@ -1296,7 +1206,8 @@ function Watch({ data, commit, user, anime, episode, recommendations, startWatch
     : source?.url.includes("youtu.be/")
       ? source.url.replace("youtu.be/", "www.youtube.com/embed/")
       : source?.url;
-  const settingsMenu = <div className="quality-wrap"><button className="ctrl-btn icon-btn" onClick={() => setSettingsOpen(!settingsOpen)} title="Settings"><img src="/assets/icons/settings.png" alt="" /></button>{settingsOpen && <div className="quality-menu"><h4>Quality</h4>{(["Auto", "480p", "720p", "1080p"] as const).map((q) => <button key={q} className={qualityChoice === q || (q !== "Auto" && source?.quality === q) ? "active" : ""} onClick={() => chooseQuality(q)}>{q}</button>)}{qualitySources.length > 0 && <p className="quality-note">Auto uses HLS adaptive streaming when your source is .m3u8. External links use the closest quality you added.</p>}<h4>Source</h4>{playableSources.map((item) => <button key={`${item.language}-${item.url}`} className={item.url === source?.url ? "active" : ""} onClick={() => { setSourceUrl(item.url); setQualityChoice(item.quality || "Auto"); setSettingsOpen(false); }}>{item.quality || "Auto"} - {item.language}</button>)}{!isEmbed && <label><span>Speed</span><select value={speed} onChange={(e) => setSpeed(e.target.value)}><option value="0.5">0.5x</option><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select></label>}</div>}</div>;
+  const settingsMenu = <div className="quality-wrap"><button className="ctrl-btn icon-ctrl" onClick={() => setSettingsOpen(!settingsOpen)} title="Settings"><img src={iconUrls.settings} alt="" /></button>{settingsOpen && <div className="quality-menu"><h4>Quality</h4>{(["Auto", "480p", "720p", "1080p"] as const).map((q) => <button key={q} className={qualityChoice === q || (q !== "Auto" && source?.quality === q) ? "active" : ""} onClick={() => chooseQuality(q)}>{q}</button>)}{qualitySources.length > 0 && <p className="quality-note">Auto uses HLS adaptive streaming when your source is .m3u8. External links use the closest quality you added.</p>}<h4>Source</h4>{playableSources.map((item) => <button key={`${item.language}-${item.url}`} className={item.url === source?.url ? "active" : ""} onClick={() => { setSourceUrl(item.url); setQualityChoice(item.quality || "Auto"); setSettingsOpen(false); }}>{item.quality || "Auto"} - {item.language}</button>)}{!isEmbed && <label><span>Speed</span><select value={speed} onChange={(e) => setSpeed(e.target.value)}><option value="0.5">0.5x</option><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select></label>}</div>}</div>;
+  return <div className={shouldShowSidebar ? "watch-layout" : "watch-layout cinema"}>{adblockDetected ? <div className="adblock-screen"><h1>Ads help keep the platform online and free for everyone.</h1><p>Please disable your ad blocker or upgrade to Premium.</p><button className="btn-primary" onClick={() => setAdblockDetected(false)}>Retry</button><button className="btn-outline" onClick={() => window.location.reload()}>Refresh Detection</button></div> : <><div className="watch-main"><div className={adRequired && adState !== "completed" ? "player-container crunchy-player locked" : "player-container crunchy-player"} ref={containerRef}>{!sources.length ? <div className="player-placeholder"><div className="player-placeholder-inner"><span className="placeholder-play">Play</span><p>No video sources available</p><p className="sub">Admin can add video sources in the admin panel</p></div></div> : isEmbed ? <><div className="embed-player-wrap"><iframe className="embed-frame" src={hasStarted ? embedUrl : "about:blank"} allowFullScreen allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerPolicy="strict-origin-when-cross-origin" /></div><div className="player-top-shade"><span>{source?.language || "Source"}</span><span>{source?.quality || "Auto"}</span></div><div className="embed-settings-bar">{settingsMenu}<button className="ctrl-btn" onClick={fullScreen} title="Fullscreen">FS</button></div></> : <><div ref={jwHostRef} className="jw-player-host main-video" onDoubleClick={handleVideoDoubleClick} /><div className="player-top-shade"><span>{source?.language || "Source"}</span><span>{qualityChoice === "Auto" ? "Auto" : source?.quality || "Auto"}</span></div>{adRequired && adState !== "completed" && <div className="reward-ad-modal"><h2>Rewarded Video Ad</h2><p>Watch the full ad to unlock this episode.</p>{adState === "playing" ? <><div className="ad-progress"><span style={{ width: `${(adSeconds / 25) * 100}%` }} /></div><strong>{25 - adSeconds}s remaining</strong><button className="danger icon-text-btn" onClick={closeAdEarly}><img src={iconUrls.stop} alt="" />Close Ad</button></> : <button className="btn-primary" onClick={startRewardAd}>Watch Ad</button>}</div>}{countdown !== null && <div className="next-countdown"><div><div className="countdown-label">Next episode in</div><div className="countdown-row"><span className="countdown-num">{countdown}</span><span>seconds</span></div></div><button onClick={() => setCountdown(null)}>Cancel</button></div>}<div className="custom-player-controls"><div className="progress-bar" role="slider" onClick={seekToPointer}><div className="progress-buffered" style={{ width: `${buffered}%` }} /><div className="progress-fill" style={{ width: `${duration ? (currentTime / duration) * 100 : 0}%` }}><div className="progress-thumb" /></div></div><div className="controls-row"><button className="ctrl-btn play-btn icon-ctrl" onClick={togglePlay} title={isPlaying ? "Pause" : "Play"}><img src={isPlaying ? iconUrls.pause : iconUrls.play} alt="" /></button><button className="ctrl-btn" onClick={() => seekBy(-10)} title="Back 10s">-10</button><button className="ctrl-btn" onClick={() => seekBy(10)} title="Forward 10s">+10</button><span className="time-display">{formatTime(currentTime)} / {formatTime(duration)}</span><div className="volume-wrap"><button className="ctrl-btn" onClick={toggleMute} title="Mute">{volume === "0" ? "Muted" : "Vol"}</button><input type="range" className="volume-slider" min="0" max="1" step="0.05" value={volume} onChange={(e) => setVolume(e.target.value)} /></div><div className="controls-right">{nextEpisode && <label className="auto-next-toggle"><input type="checkbox" checked={autoNext} onChange={(e) => setAutoNext(e.target.checked)} /> Auto-next</label>}{settingsMenu}<button className="ctrl-btn" onClick={fullScreen} title="Fullscreen">FS</button></div></div></div></>}{!hasStarted && !adRequired && <button className="preplay-overlay" onClick={startPlayback} style={{ backgroundImage: `url(${anime.banner || anime.poster})` }}><span className="preplay-bg" /><span className="preplay-action"><img src={iconUrls.play} alt="" />{savedProgress > 5 ? "Resume" : "Play"}</span></button>}</div><div className="watch-info"><h1 className="watch-title">{anime.title}</h1><p className="watch-ep-subtitle">{anime.format} - Episode {episode.number} - {episode.title}</p><div className="watch-nav">{prevEpisode && <button className="btn-ep-nav" onClick={() => startWatch(prevEpisode.id)}>Previous</button>}{nextEpisode && <button className="btn-ep-nav primary" onClick={() => startWatch(nextEpisode.id)}>Next Episode</button>}</div>{episode.synopsis && <p className="watch-description">{episode.synopsis}</p>}</div><section className="you-may-like"><h2 className="section-label">You May Also Like</h2><div className="anime-grid">{recommendations.map((item) => <AnimeCard key={item.id} anime={item} go={go} />)}</div></section></div>{shouldShowSidebar && <aside className="episode-sidebar"><div className="sidebar-header"><h3>{anime.title}</h3><button className="sidebar-anime-link"><img src={anime.poster} alt="" /><span>{episode.title}</span></button></div><section className="sidebar-languages"><h4>Languages</h4><label className="field language-select"><span>Language</span><select value={language} onChange={(e) => { const nextLanguage = e.target.value as LanguageOption; const nextSource = sources.find((item) => item.language === nextLanguage && (qualityChoice === "Auto" || item.quality === qualityChoice)) ?? sources.find((item) => item.language === nextLanguage); setLanguage(nextLanguage); if (nextSource) setSourceUrl(nextSource.url); }}>{languageSources.map((item) => <option key={item}>{item}</option>)}</select></label></section>{seasons.length > 1 && <div className="season-switcher"><button className={seasonFilter === "all" ? "active" : ""} onClick={() => setSeasonFilter("all")}>All</button>{seasons.map((season) => <button key={season.id} className={seasonFilter === season.number ? "active" : ""} onClick={() => setSeasonFilter(season.number)}>S{season.number}</button>)}</div>}<div className="ep-sidebar-list">{shownEpisodes.map((ep) => <button className={ep.id === episode.id ? "ep-sidebar-item current" : "ep-sidebar-item"} key={ep.id} onClick={() => startWatch(ep.id)}><div className="ep-sidebar-num">{ep.number}</div><div className="ep-sidebar-info"><span className="ep-sidebar-title">{ep.title || `Episode ${ep.number}`}</span><small>{ep.season.title}{ep.part.title !== "Episodes" ? ` - ${ep.part.title}` : ""}</small></div>{ep.id === episode.id && <div className="ep-current-dot" />}</button>)}</div></aside>}</>}</div>;
 }
 
 function Article({ article, articles, go }: { article: NewsArticle; articles: NewsArticle[]; go: (p: Page, id?: string) => void }) {
@@ -1399,10 +1310,10 @@ function CropUpload({ label, aspect = 16 / 9, onDone }: { label: string; aspect?
   return <><label className="field"><span>{label}</span><input type="file" accept="image/*" onChange={(e) => choose(e.target.files?.[0])} /></label>{src && <ImageCropModal src={src} aspect={aspect} onDone={onDone} onClose={() => setSrc("")} />}</>;
 }
 
-function CollectionModal({ data, commit, close, setMessage }: { data: AppData; commit: (d: AppData) => void; close: () => void; setMessage: (v: string) => void }) {
+function CollectionModal({ data, commit, close }: { data: AppData; commit: (d: AppData) => void; close: () => void }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  return <div className="modal-overlay"><div className="modal"><button className="modal-close" onClick={close}>x</button><h2>Create Playlist</h2><label className="field"><span>Title</span><input value={title} onChange={(e) => setTitle(e.target.value)} /></label><label className="field"><span>Description</span><textarea value={description} onChange={(e) => setDescription(e.target.value)} /></label><button className="btn-primary full" onClick={() => { if (!title.trim()) return setMessage("Save changes failed."); commit({ ...data, collections: [...data.collections, { id: makeId("collection"), title, description, animeIds: [] }] }); setMessage("Saved changes successfully."); close(); }}>Create Playlist</button></div></div>;
+  return <div className="modal-overlay"><div className="modal"><button className="modal-close" onClick={close}>x</button><h2>Create Playlist</h2><label className="field"><span>Title</span><input value={title} onChange={(e) => setTitle(e.target.value)} /></label><label className="field"><span>Description</span><textarea value={description} onChange={(e) => setDescription(e.target.value)} /></label><button className="btn-primary full" onClick={() => { if (!title.trim()) return; commit({ ...data, collections: [...data.collections, { id: makeId("collection"), title, description, animeIds: [] }] }); close(); }}>Create Playlist</button></div></div>;
 }
 
 function SaveToCollectionModal({ data, animeId, commit, close, setMessage }: { data: AppData; animeId: string; commit: (d: AppData) => void; close: () => void; setMessage: (v: string) => void }) {
@@ -1434,12 +1345,16 @@ function Gate() {
   return <div className="page-shell empty-state"><h1>Log in required</h1><p>Please log in to use this page.</p></div>;
 }
 
-function EmptyContent({ title, text }: { title: string; text: string }) {
-  return <div className="page-shell empty-state"><h1>{title}</h1><p>{text}</p></div>;
+function EmptyContent({ title, text, centered = false }: { title: string; text: string; centered?: boolean }) {
+  return <div className={`${centered ? "empty-center" : "page-shell"} empty-state`}><h1>{title}</h1><p>{text}</p></div>;
+}
+
+function NoAdminAccess({ go }: { go: (p: Page, id?: string) => void }) {
+  return <div className="no-access-page"><div className="empty-state"><h1>You don't have Permission to Access Admin Panel</h1><button className="btn-primary" onClick={() => go("home")}>Back to Home</button></div></div>;
 }
 
 function Footer({ settings, go }: { settings: SiteSettings; go: (p: Page, id?: string) => void }) {
-  return <footer className="footer"><span>Copyright 2026 {settings.footerText || `${settings.siteName || "Anisaw"}.com`}</span><div className="footer-basic-links"><button onClick={() => go("terms")}>Terms & Privacy</button></div><div className="footer-socials">{settings.footerLinks.filter((link) => link.enabled && link.url).map((link) => <a key={link.id} href={link.url} target="_blank" rel="noreferrer" aria-label={link.label} title={link.label}><img src={footerIcons[link.id]} alt="" /></a>)}</div></footer>;
+  return <footer className="footer"><span>Copyright 2026 {settings.footerText || `${settings.siteName || "Anisaw"}.com`}</span><div className="footer-basic-links"><button onClick={() => go("terms")}>Terms & Privacy</button><a>Contacts</a></div><div className="footer-socials">{settings.footerLinks.filter((link) => link.enabled && link.url).map((link) => <a key={link.id} href={link.url} target="_blank" aria-label={link.label} title={link.label}><img src={footerIcons[link.id]} alt="" /></a>)}</div></footer>;
 }
 
 function InlineMarkdown({ text }: { text: string }) {
@@ -1447,8 +1362,7 @@ function InlineMarkdown({ text }: { text: string }) {
 }
 
 function MarkdownTerms({ text }: { text: string }) {
-  const safeText = text || "# Terms & service\n\n## Account\n**Details**";
-  const lines = safeText.trim() ? safeText.split("\n") : ["# Terms & service", "## Account", "**Details**"];
+  const lines = text.trim() ? text.split("\n") : ["# Terms & service", "## Account", "**Details**"];
   return <>{lines.map((raw, index) => {
     const line = raw.trim();
     if (!line) return <br key={index} />;
@@ -1459,7 +1373,7 @@ function MarkdownTerms({ text }: { text: string }) {
 }
 
 function Terms({ settings }: { settings: SiteSettings }) {
-  return <div className="page-shell legal-page"><MarkdownTerms text={settings.termsText || ""} /></div>;
+  return <div className="page-shell legal-page"><MarkdownTerms text={settings.termsText} /></div>;
 }
 
 function Sitemap({ data, go }: { data: AppData; go: (p: Page, id?: string) => void }) {
@@ -1470,16 +1384,18 @@ function ErrorPage({ go }: { go: (p: Page, id?: string) => void }) {
   return <div className="page-shell error-page"><h1>Error 404</h1><p>Page not found.</p><button className="btn-primary" onClick={() => go("home")}>Back to home</button></div>;
 }
 
-function AdminDenied({ go }: { go: (p: Page, id?: string) => void }) {
-  return <div className="page-shell error-page"><h1>You don't have Permission to Access Admin Panel</h1><p>Staff or higher role is required.</p><button className="btn-primary" onClick={() => go("home")}>Back to Home</button></div>;
-}
-
-function Admin({ data, commit, currentUser, allowed, setMessage, go, tab, setTab }: { data: AppData; commit: (d: AppData) => void; currentUser: User | null; allowed: boolean; setMessage: (v: string) => void; go: (p: Page, id?: string) => void; tab: AdminTab; setTab: (tab: AdminTab) => void }) {
+function Admin({ data, commit, currentUser, allowed, setMessage }: { data: AppData; commit: (d: AppData) => void; currentUser: User | null; allowed: boolean; setMessage: (v: string) => void }) {
+  const [tab, setTab] = useState<AdminTab>(() => adminTabFromPath());
   const [selectedId, setSelectedId] = useState(data.animes[0]?.id ?? "");
   const [searchAnime, setSearchAnime] = useState("");
   const [draft, setDraft] = useState<Anime>(data.animes.find((a) => a.id === selectedId) ?? blankAnime());
+  const openAdminTab = (next: AdminTab) => {
+    setTab(next);
+    window.history.pushState(null, "", adminPathForTab[next]);
+    window.scrollTo(0, 0);
+  };
   useEffect(() => { setDraft(data.animes.find((a) => a.id === selectedId) ?? blankAnime()); }, [selectedId, data.animes]);
-  if (!allowed) return <AdminDenied go={go} />;
+  if (!allowed) return <div className="page-shell empty-state"><h1>You don't have permission to access this panel.</h1><p>Staff or higher role is required.</p></div>;
   const saveAnime = () => {
     const cleanDraft = { ...draft, title: draft.title || "Untitled Anime" };
     const previous = data.animes.find((a) => a.id === cleanDraft.id);
@@ -1487,14 +1403,14 @@ function Admin({ data, commit, currentUser, allowed, setMessage, go, tab, setTab
     const next = { ...data, animes: exists ? data.animes.map((a) => a.id === cleanDraft.id ? cleanDraft : a) : [...data.animes, cleanDraft] };
     commit(withAudit(next, currentUser, exists ? "anime:edit" : "anime:create", cleanDraft.title, `${exists ? "Edited" : "Created"} anime ${cleanDraft.title}`));
     if (!exists && data.discord.announceNewAnime) {
-      void announceDiscord(data.discord, { type: "anime", animeName: cleanDraft.title, poster: cleanDraft.poster, url: `${location.origin}/anime/${cleanDraft.id}` });
+      void announceDiscord(data.discord, { type: "anime", animeName: cleanDraft.title, poster: cleanDraft.poster, url: `${location.origin}/${animeSlug(cleanDraft)}` });
     }
     if (exists && data.discord.announceNewEpisode && previous && animeEpisodeCount(cleanDraft) > animeEpisodeCount(previous)) {
       const latest = latestEpisodeInfo(cleanDraft);
-      if (latest) void announceDiscord(data.discord, { type: "episode", animeName: cleanDraft.title, episodeName: latest.episode.title, episodeNumber: latest.episode.number, season: latest.season.number, poster: cleanDraft.poster, url: `${location.origin}/watch/${cleanDraft.id}/${latest.episode.id}` });
+      if (latest) void announceDiscord(data.discord, { type: "episode", animeName: cleanDraft.title, episodeName: latest.episode.title, episodeNumber: latest.episode.number, season: latest.season.number, poster: cleanDraft.poster, url: `${location.origin}${seasonEpisodePath(cleanDraft, latest.episode)}` });
     }
     setSelectedId(cleanDraft.id);
-    setTab("anime");
+    openAdminTab("anime");
     setMessage("Saved changes successfully.");
   };
   const delAnime = (id = draft.id) => {
@@ -1508,10 +1424,10 @@ function Admin({ data, commit, currentUser, allowed, setMessage, go, tab, setTab
     next.seasons = [{ id: makeId("season"), title: "Season 1", number: 1, parts: [] }];
     setDraft(next);
     setSelectedId(next.id);
-    setTab("add");
+    openAdminTab("add");
   };
   const visibleAnime = data.animes.filter((anime) => anime.title.toLowerCase().includes(searchAnime.toLowerCase()) || anime.genre.toLowerCase().includes(searchAnime.toLowerCase()));
-  return <div className="admin-page"><aside className="admin-sidebar"><h1>Admin</h1><small>Secret owner console</small><button className={tab === "dashboard" ? "active" : ""} onClick={() => { setTab("dashboard"); go("admin"); }}>Dashboard</button><button className={tab === "users" ? "active" : ""} onClick={() => { setTab("users"); go("admin", "users"); }}>Users</button><button className={tab === "anime" ? "active" : ""} onClick={() => { setTab("anime"); go("admin", "anime"); }}>Anime List</button><button className={tab === "add" ? "active" : ""} onClick={() => { makeNewAnime(); go("admin", "add"); }}>Add Anime</button><button className={tab === "news" ? "active" : ""} onClick={() => { setTab("news"); go("admin", "news"); }}>News</button><button className={tab === "hero" ? "active" : ""} onClick={() => { setTab("hero"); go("admin", "hero"); }}>Hero Banner</button><button className={tab === "ads" ? "active" : ""} onClick={() => { setTab("ads"); go("admin", "ads"); }}>Ads</button><button className={tab === "database" ? "active" : ""} onClick={() => { setTab("database"); go("admin", "database"); }}>Database</button><button className={tab === "discord" ? "active" : ""} onClick={() => { setTab("discord"); go("admin", "discord"); }}>Discord Bot</button><button className={tab === "email" ? "active" : ""} onClick={() => { setTab("email"); go("admin", "email"); }}>Email</button>{canManageApis(currentUser?.role) && <button className={tab === "api" ? "active" : ""} onClick={() => { setTab("api"); go("admin", "api"); }}>API Keys</button>}<button className={tab === "footer" ? "active" : ""} onClick={() => { setTab("footer"); go("admin", "footer"); }}>Footer</button><button className={tab === "termsAdmin" ? "active" : ""} onClick={() => { setTab("termsAdmin"); go("admin", "terms"); }}>Terms</button><button className={tab === "aniAi" ? "active" : ""} onClick={() => { setTab("aniAi"); go("admin", "ai"); }}>Ani Ai</button><button className={tab === "site" ? "active" : ""} onClick={() => { setTab("site"); go("admin", "site"); }}>Site Settings</button><button className={tab === "audit" ? "active" : ""} onClick={() => { setTab("audit"); go("admin", "audit"); }}>Audit Logs</button></aside><section className="admin-editor">{tab === "dashboard" && <AdminDashboard data={data} />}{tab === "users" && <UsersAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "site" && <SiteSettingsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Site Settings", "Updated site settings"))} setMessage={setMessage} />}{tab === "footer" && <FooterAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Footer", "Updated footer settings"))} setMessage={setMessage} />}{tab === "termsAdmin" && <TermsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Terms", "Updated terms page"))} setMessage={setMessage} />}{tab === "aniAi" && <AniAiAdmin data={data} commit={commit} currentUser={currentUser} setMessage={setMessage} />}{tab === "ads" && <AdsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Ads", "Updated ad settings"))} setMessage={setMessage} />}{tab === "database" && <DatabaseAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Database", "Updated database settings"))} setMessage={setMessage} />}{tab === "discord" && <DiscordAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "discord:edit", "Discord Bot", "Updated Discord bot settings"))} />}{tab === "email" && <EmailAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "email:edit", "Email", "Updated email settings"))} setMessage={setMessage} />}{tab === "api" && <ApiAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "news" && <NewsAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "hero" && <HeroBannerAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Hero Banner", "Updated hero banner"))} setMessage={setMessage} />}{tab === "audit" && <AuditLogsAdmin data={data} />}{tab === "anime" && <><div className="admin-section-head"><div><h2>Anime List</h2><p>Search, edit, or delete titles.</p></div><button className="btn-primary" onClick={() => { makeNewAnime(); go("admin", "add"); }}>Add Anime</button></div><label className="field"><span>Search anime</span><input value={searchAnime} onChange={(e) => setSearchAnime(e.target.value)} placeholder="Title or genre" /></label><div className="admin-anime-layout"><div className="admin-anime-list">{visibleAnime.map((a) => <button key={a.id} className={a.id === draft.id ? "active" : ""} onClick={() => setSelectedId(a.id)}><img src={a.poster} alt="" /><span><strong>{a.title}</strong><small>{(a.genres?.length ? a.genres : [a.genre]).join(", ")} - {a.seasons.length} season(s)</small></span></button>)}</div><div><AnimeForm draft={draft} setDraft={setDraft} /><div className="admin-actions"><button className="btn-primary" onClick={saveAnime}>Save Changes</button><button className="danger" onClick={() => delAnime()}>Delete Anime</button></div><SeasonManager anime={draft} setAnime={setDraft} setMessage={setMessage} /></div></div></>}{tab === "add" && <><div className="admin-section-head"><div><h2>Add Anime</h2><p>Use AniList ID for metadata sync, then add streams/seasons as needed.</p></div></div><AnimeForm draft={draft} setDraft={setDraft} /><div className="admin-actions"><button className="btn-primary" onClick={saveAnime}>Create Anime</button><button className="btn-outline" onClick={() => { makeNewAnime(); go("admin", "add"); }}>Clear Form</button></div><SeasonManager anime={draft} setAnime={setDraft} setMessage={setMessage} /></>}</section></div>;
+  return <div className="admin-page"><aside className="admin-sidebar"><h1>Admin</h1><small>Secret owner console</small><button className={tab === "dashboard" ? "active" : ""} onClick={() => openAdminTab("dashboard")}>Dashboard</button><button className={tab === "users" ? "active" : ""} onClick={() => openAdminTab("users")}>Users</button><button className={tab === "anime" ? "active" : ""} onClick={() => openAdminTab("anime")}>Anime List</button><button className={tab === "add" ? "active" : ""} onClick={makeNewAnime}>Add Anime</button><button className={tab === "news" ? "active" : ""} onClick={() => openAdminTab("news")}>News</button><button className={tab === "hero" ? "active" : ""} onClick={() => openAdminTab("hero")}>Hero Banner</button><button className={tab === "ads" ? "active" : ""} onClick={() => openAdminTab("ads")}>Ads</button><button className={tab === "database" ? "active" : ""} onClick={() => openAdminTab("database")}>Database</button><button className={tab === "discord" ? "active" : ""} onClick={() => openAdminTab("discord")}>Discord Bot</button><button className={tab === "email" ? "active" : ""} onClick={() => openAdminTab("email")}>Email</button>{canManageApis(currentUser?.role) && <button className={tab === "api" ? "active" : ""} onClick={() => openAdminTab("api")}>API Keys</button>}<button className={tab === "footer" ? "active" : ""} onClick={() => openAdminTab("footer")}>Footer</button><button className={tab === "termsAdmin" ? "active" : ""} onClick={() => openAdminTab("termsAdmin")}>Terms</button><button className={tab === "aniAi" ? "active" : ""} onClick={() => openAdminTab("aniAi")}>Ani Ai</button><button className={tab === "site" ? "active" : ""} onClick={() => openAdminTab("site")}>Site Settings</button><button className={tab === "audit" ? "active" : ""} onClick={() => openAdminTab("audit")}>Audit Logs</button></aside><section className="admin-editor">{tab === "dashboard" && <AdminDashboard data={data} />}{tab === "users" && <UsersAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "site" && <SiteSettingsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Site Settings", "Updated site settings"))} setMessage={setMessage} />}{tab === "footer" && <FooterAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Footer", "Updated footer settings"))} setMessage={setMessage} />}{tab === "termsAdmin" && <TermsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Terms", "Updated terms page"))} setMessage={setMessage} />}{tab === "aniAi" && <AniAiAdmin data={data} commit={commit} currentUser={currentUser} setMessage={setMessage} />}{tab === "ads" && <AdsAdmin data={data} commit={(next) => { commit(withAudit(next, currentUser, "settings:edit", "Ads", "Updated ad settings")); setMessage("Saved changes successfully."); }} />}{tab === "database" && <DatabaseAdmin data={data} commit={(next) => { commit(withAudit(next, currentUser, "settings:edit", "Database", "Updated database settings")); setMessage("Saved changes successfully."); }} />}{tab === "discord" && <DiscordAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "discord:edit", "Discord Bot", "Updated Discord bot settings"))} />}{tab === "email" && <EmailAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "email:edit", "Email", "Updated email settings"))} setMessage={setMessage} />}{tab === "api" && <ApiAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "news" && <NewsAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "hero" && <HeroBannerAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Hero Banner", "Updated hero banner"))} setMessage={setMessage} />}{tab === "audit" && <AuditLogsAdmin data={data} />}{tab === "anime" && <><div className="admin-section-head"><div><h2>Anime List</h2><p>Search, edit, or delete titles.</p></div><button className="btn-primary" onClick={makeNewAnime}>Add Anime</button></div><label className="field"><span>Search anime</span><input value={searchAnime} onChange={(e) => setSearchAnime(e.target.value)} placeholder="Title or genre" /></label><div className="admin-anime-layout"><div className="admin-anime-list">{visibleAnime.map((a) => <button key={a.id} className={a.id === draft.id ? "active" : ""} onClick={() => setSelectedId(a.id)}><img src={a.poster} alt="" /><span><strong>{a.title}</strong><small>{(a.genres?.length ? a.genres : [a.genre]).join(", ")} - {a.seasons.length} season(s)</small></span></button>)}</div><div><AnimeForm draft={draft} setDraft={setDraft} /><div className="admin-actions"><button className="btn-primary" onClick={saveAnime}>Save Changes</button><button className="danger" onClick={() => delAnime()}>Delete Anime</button></div><SeasonManager anime={draft} setAnime={setDraft} /></div></div></>}{tab === "add" && <><div className="admin-section-head"><div><h2>Add Anime</h2><p>Use AniList ID for metadata sync, then add streams/seasons as needed.</p></div></div><AnimeForm draft={draft} setDraft={setDraft} /><div className="admin-actions"><button className="btn-primary" onClick={saveAnime}>Create Anime</button><button className="btn-outline" onClick={makeNewAnime}>Clear Form</button></div><SeasonManager anime={draft} setAnime={setDraft} /></>}</section></div>;
 }
 
 function SiteSettingsAdmin({ data, commit, setMessage }: { data: AppData; commit: (d: AppData) => void; setMessage: (v: string) => void }) {
@@ -1569,8 +1485,7 @@ function NewsAdmin({ data, commit, currentUser }: { data: AppData; commit: (d: A
   const save = () => {
     const clean = { ...draft, title: draft.title || "Untitled News", body: draft.body.filter(Boolean).length ? draft.body.filter(Boolean) : [""] };
     const exists = data.news.some((item) => item.id === clean.id);
-    const news = exists ? data.news.map((item) => item.id === clean.id ? clean : clean.pinned ? { ...item, pinned: false } : item) : [clean, ...data.news.map((item) => clean.pinned ? { ...item, pinned: false } : item)];
-    commit(withAudit({ ...data, news }, currentUser, exists ? "news:edit" : "news:create", clean.title, `${exists ? "Edited" : "Created"} news ${clean.title}`));
+    commit(withAudit({ ...data, news: exists ? data.news.map((item) => item.id === clean.id ? clean : item) : [...data.news, clean] }, currentUser, exists ? "news:edit" : "news:create", clean.title, `${exists ? "Edited" : "Created"} news ${clean.title}`));
     setSelectedId(clean.id);
   };
   const create = () => {
@@ -1578,7 +1493,7 @@ function NewsAdmin({ data, commit, currentUser }: { data: AppData; commit: (d: A
     setDraft(next);
     setSelectedId(next.id);
   };
-  return <div><div className="admin-section-head"><div><h2>News</h2><p>Add, edit, or delete news articles shown on the News page.</p></div><button className="btn-primary" onClick={create}>Add News</button></div><div className="admin-anime-layout"><div className="admin-anime-list">{data.news.map((item) => <button key={item.id} className={item.id === draft.id ? "active" : ""} onClick={() => setSelectedId(item.id)}><img src={item.image} alt="" /><span><strong>{item.pinned ? "Pinned - " : ""}{item.title}</strong><small>{item.time}</small></span></button>)}</div><section className="admin-panel"><label className="field"><span>Title</span><input value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></label><label className="field"><span>Pin this news</span><select value={String(!!draft.pinned)} onChange={(e) => setDraft({ ...draft, pinned: e.target.value === "true" })}><option value="false">No</option><option value="true">Yes, show first</option></select></label><label className="field"><span>Time label</span><input value={draft.time} onChange={(e) => setDraft({ ...draft, time: e.target.value })} placeholder="Just now" /></label><label className="field"><span>Image link</span><input value={draft.image} onChange={(e) => setDraft({ ...draft, image: e.target.value })} placeholder="https://..." /></label><CropUpload label="Upload image" aspect={16 / 9} onDone={(url) => setDraft({ ...draft, image: url })} /><label className="field"><span>Body</span><textarea value={draft.body.join("\n\n")} onChange={(e) => setDraft({ ...draft, body: e.target.value.split(/\n\s*\n/) })} /></label><div className="admin-actions"><button className="btn-primary" onClick={save}>Save News</button><button className="danger" onClick={() => { commit(withAudit({ ...data, news: data.news.filter((item) => item.id !== draft.id) }, currentUser, "news:delete", draft.title || draft.id, `Deleted news ${draft.title || draft.id}`)); setSelectedId(data.news[0]?.id ?? ""); }}>Delete News</button></div></section></div></div>;
+  return <div><div className="admin-section-head"><div><h2>News</h2><p>Add, edit, or delete news articles shown on the News page.</p></div><button className="btn-primary" onClick={create}>Add News</button></div><div className="admin-anime-layout"><div className="admin-anime-list">{data.news.map((item) => <button key={item.id} className={item.id === draft.id ? "active" : ""} onClick={() => setSelectedId(item.id)}><img src={item.image} alt="" /><span><strong>{item.title}</strong><small>{item.time}</small></span></button>)}</div><section className="admin-panel"><label className="field"><span>Title</span><input value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></label><label className="field"><span>Time label</span><input value={draft.time} onChange={(e) => setDraft({ ...draft, time: e.target.value })} placeholder="Just now" /></label><label className="field"><span>Image link</span><input value={draft.image} onChange={(e) => setDraft({ ...draft, image: e.target.value })} placeholder="https://..." /></label><CropUpload label="Upload image" aspect={16 / 9} onDone={(url) => setDraft({ ...draft, image: url })} /><label className="field"><span>Body</span><textarea value={draft.body.join("\n\n")} onChange={(e) => setDraft({ ...draft, body: e.target.value.split(/\n\s*\n/) })} /></label><div className="admin-actions"><button className="btn-primary" onClick={save}>Save News</button><button className="danger" onClick={() => { commit(withAudit({ ...data, news: data.news.filter((item) => item.id !== draft.id) }, currentUser, "news:delete", draft.title || draft.id, `Deleted news ${draft.title || draft.id}`)); setSelectedId(data.news[0]?.id ?? ""); }}>Delete News</button></div></section></div></div>;
 }
 
 function AdminDashboard({ data }: { data: AppData }) {
@@ -1599,23 +1514,26 @@ function AuditLogsAdmin({ data }: { data: AppData }) {
     (userFilter === "All" || log.actorEmail === userFilter) &&
     (actionFilter === "All" || log.action === actionFilter)
   );
-  return <div><div className="admin-section-head"><div><h2>Audit Logs</h2><p>Track founder, co-founder, admin, and staff actions across users, anime, news, APIs, and settings.</p></div></div><div className="site-settings-grid"><label className="field"><span>Sort by user</span><select value={userFilter} onChange={(e) => setUserFilter(e.target.value)}><option>All</option>{users.map((email) => <option key={email}>{email}</option>)}</select></label><label className="field"><span>Sort by action</span><select value={actionFilter} onChange={(e) => setActionFilter(e.target.value)}><option>All</option>{actions.map((action) => <option key={action}>{action}</option>)}</select></label></div><div className="audit-log-list">{visible.map((log) => <div className="audit-log-row" key={log.id}><img src={log.actorAvatar || gravatar(log.actorEmail)} alt="" /><div><strong>{log.actorUsername}</strong><small>{log.actorEmail} - <RoleBadge role={log.actorRole} compact /></small></div><span>{log.action}</span><p>{log.details}<small>{new Date(log.createdAt).toLocaleString()}</small></p></div>)}</div>{!visible.length && <p className="muted">No audit logs yet.</p>}</div>;
+  return <div><div className="admin-section-head"><div><h2>Audit Logs</h2><p>Track founder, co-founder, admin, and staff actions across users, anime, news, APIs, and settings.</p></div></div><div className="site-settings-grid"><label className="field"><span>Sort by user</span><select value={userFilter} onChange={(e) => setUserFilter(e.target.value)}><option>All</option>{users.map((email) => <option key={email}>{email}</option>)}</select></label><label className="field"><span>Sort by action</span><select value={actionFilter} onChange={(e) => setActionFilter(e.target.value)}><option>All</option>{actions.map((action) => <option key={action}>{action}</option>)}</select></label></div><div className="audit-log-list">{visible.map((log) => <div className="audit-log-row" key={log.id}><img src={log.actorAvatar || gravatar(log.actorEmail)} alt="" /><div><strong>{log.actorUsername}</strong><small>{log.actorEmail} - {log.actorRole}</small></div><span>{log.action}</span><p>{log.details}<small>{new Date(log.createdAt).toLocaleString()}</small></p></div>)}</div>{!visible.length && <p className="muted">No audit logs yet.</p>}</div>;
 }
 
-function AdsAdmin({ data, commit, setMessage }: { data: AppData; commit: (d: AppData) => void; setMessage: (v: string) => void }) {
+function AdsAdmin({ data, commit }: { data: AppData; commit: (d: AppData) => void }) {
   const [draft, setDraft] = useState(data.ads);
   useEffect(() => setDraft(data.ads), [data.ads]);
-  return <div><div className="admin-section-head"><div><h2>Ads</h2><p>Rewarded video ads use per-episode unlock mode for free users only.</p></div><button className="btn-outline" onClick={() => setMessage("Test rewarded ad callback completed.")}>Test Ad</button></div><div className="site-settings-grid"><section className="admin-panel"><label className="field"><span>Enable ads globally</span><select value={String(draft.enabled)} onChange={(e) => setDraft({ ...draft, enabled: e.target.value === "true" })}><option value="false">Disabled</option><option value="true">Enabled</option></select></label><label className="field"><span>Ad provider</span><select value={draft.provider} onChange={(e) => setDraft({ ...draft, provider: e.target.value as AdsConfig["provider"] })}>{adProviders.map((provider) => <option key={provider}>{provider}</option>)}</select></label><label className="field"><span>Provider script</span><textarea value={draft.providerScript} onChange={(e) => setDraft({ ...draft, providerScript: e.target.value })} /></label><label className="field"><span>Rewarded ad unit ID</span><input value={draft.rewardedUnitId} onChange={(e) => setDraft({ ...draft, rewardedUnitId: e.target.value })} /></label><label className="field"><span>Ads required before episode unlock</span><input type="number" min="1" max="1" value={draft.adsBeforeEpisode} onChange={(e) => setDraft({ ...draft, adsBeforeEpisode: Number(e.target.value) })} /></label><label className="field"><span>Anti-adblock</span><select value={String(draft.antiAdblock)} onChange={(e) => setDraft({ ...draft, antiAdblock: e.target.value === "true" })}><option value="false">Disabled</option><option value="true">Enabled</option></select></label><button className="btn-primary full" onClick={() => { commit({ ...data, ads: draft }); setMessage("Saved changes successfully."); }}>Save Ads</button></section><section className="admin-panel"><h3>Analytics</h3><div className="metric-grid"><div><strong>{data.adAnalytics.totalViews}</strong><span>Total Views</span></div><div><strong>{data.adAnalytics.rewardedCompletions}</strong><span>Completions</span></div><div><strong>{data.adAnalytics.failedCompletions}</strong><span>Failed</span></div><div><strong>${data.adAnalytics.revenueEstimate.toFixed(2)}</strong><span>Revenue</span></div><div><strong>{data.adAnalytics.rpm}</strong><span>RPM</span></div></div></section></div></div>;
+  return <div><div className="admin-section-head"><div><h2>Ads</h2><p>Rewarded video ads use per-episode unlock mode for free users only.</p></div><button className="btn-outline" onClick={() => alert("Test rewarded ad callback completed.")}>Test Ad</button></div><div className="site-settings-grid"><section className="admin-panel"><label className="field"><span>Enable ads globally</span><select value={String(draft.enabled)} onChange={(e) => setDraft({ ...draft, enabled: e.target.value === "true" })}><option value="false">Disabled</option><option value="true">Enabled</option></select></label><label className="field"><span>Ad provider</span><select value={draft.provider} onChange={(e) => setDraft({ ...draft, provider: e.target.value as AdsConfig["provider"] })}>{adProviders.map((provider) => <option key={provider}>{provider}</option>)}</select></label><label className="field"><span>Provider script</span><textarea value={draft.providerScript} onChange={(e) => setDraft({ ...draft, providerScript: e.target.value })} /></label><label className="field"><span>Rewarded ad unit ID</span><input value={draft.rewardedUnitId} onChange={(e) => setDraft({ ...draft, rewardedUnitId: e.target.value })} /></label><label className="field"><span>Ads required before episode unlock</span><input type="number" min="1" max="1" value={draft.adsBeforeEpisode} onChange={(e) => setDraft({ ...draft, adsBeforeEpisode: Number(e.target.value) })} /></label><label className="field"><span>Anti-adblock</span><select value={String(draft.antiAdblock)} onChange={(e) => setDraft({ ...draft, antiAdblock: e.target.value === "true" })}><option value="false">Disabled</option><option value="true">Enabled</option></select></label><button className="btn-primary full" onClick={() => commit({ ...data, ads: draft })}>Save Ads</button></section><section className="admin-panel"><h3>Analytics</h3><div className="metric-grid"><div><strong>{data.adAnalytics.totalViews}</strong><span>Total Views</span></div><div><strong>{data.adAnalytics.rewardedCompletions}</strong><span>Completions</span></div><div><strong>{data.adAnalytics.failedCompletions}</strong><span>Failed</span></div><div><strong>${data.adAnalytics.revenueEstimate.toFixed(2)}</strong><span>Revenue</span></div><div><strong>{data.adAnalytics.rpm}</strong><span>RPM</span></div></div></section></div></div>;
 }
 
-function DatabaseAdmin({ data, commit, setMessage }: { data: AppData; commit: (d: AppData) => void; setMessage: (v: string) => void }) {
+function DatabaseAdmin({ data, commit }: { data: AppData; commit: (d: AppData) => void }) {
   const [draft, setDraft] = useState(data.database);
+  const [storageEstimate, setStorageEstimate] = useState<{ usage?: number; quota?: number }>({});
+  useEffect(() => {
+    navigator.storage?.estimate?.().then((estimate) => setStorageEstimate({ usage: estimate.usage, quota: estimate.quota })).catch(() => undefined);
+  }, [data]);
   const bytes = (value: unknown) => new Blob([JSON.stringify(value)]).size;
   const fmt = (value: number) => value > 1024 * 1024 ? `${(value / 1024 / 1024).toFixed(2)} MB` : `${(value / 1024).toFixed(1)} KB`;
   const episodeCount = data.animes.flatMap((anime) => anime.seasons).flatMap((season) => season.parts).flatMap((part) => part.episodes).length;
   const sourceCount = data.animes.flatMap((anime) => anime.seasons).flatMap((season) => season.parts).flatMap((part) => part.episodes).flatMap((episode) => episode.sources).length;
   const totalBytes = bytes(data);
-  const availableBytes = Math.max(0, 5 * 1024 * 1024 - totalBytes);
   const download = (name: string, value: unknown) => {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
@@ -1628,11 +1546,7 @@ function DatabaseAdmin({ data, commit, setMessage }: { data: AppData; commit: (d
     reader.onload = () => commit({ ...data, [key]: JSON.parse(String(reader.result)) });
     reader.readAsText(file);
   };
-  const commitDatabase = (next: typeof draft) => {
-    commit({ ...data, database: next });
-    setMessage("Saved changes successfully.");
-  };
-  return <div><div className="admin-section-head"><div><h2>Database</h2><p>LocalStorage mode saves shared website data into server file database.db. MongoDB mode uses your Mongo username and password with the default cluster.</p></div></div><section className="admin-panel"><h3>Storage Usage</h3><div className="metric-grid"><div><strong>{fmt(totalBytes)}</strong><span>Data used</span></div><div><strong>{draft.mode === "MongoDB" ? "Mongo quota" : fmt(availableBytes)}</strong><span>Available data</span></div><div><strong>{fmt(bytes(data.animes))}</strong><span>Anime data</span></div><div><strong>{fmt(bytes(data.users))}</strong><span>User data</span></div><div><strong>{fmt(bytes(data.collections))}</strong><span>Collection data</span></div><div><strong>{data.animes.length}</strong><span>Animes</span></div><div><strong>{episodeCount}</strong><span>Episodes</span></div><div><strong>{sourceCount}</strong><span>Video sources</span></div><div><strong>{data.users.length}</strong><span>Accounts</span></div></div></section><div className="site-settings-grid"><section className="admin-panel"><h3>Import / Export</h3><button className="btn-outline full" onClick={() => download("animes.json", data.animes)}>Export Animes</button><label className="field"><span>Import animes data</span><input type="file" accept="application/json" onChange={(e) => importJson(e.target.files?.[0], "animes")} /></label><button className="btn-outline full" onClick={() => download("users.json", data.users)}>Export Users</button><label className="field"><span>Import users data</span><input type="file" accept="application/json" onChange={(e) => importJson(e.target.files?.[0], "users")} /></label></section><section className="admin-panel"><h3>Database Setup</h3><div className="settings-static-row"><span>Mongo host</span><strong>{draft.mongoHost || "cluster0.fopxnwe.mongodb.net"}</strong></div><div className="settings-static-row"><span>Database name</span><strong>{draft.databaseName || "anisaw"}</strong></div><div className="settings-static-row"><span>Collection prefix</span><strong>{draft.collectionPrefix || "anisaw"}</strong></div><label className="field"><span>Storage mode</span><select value={draft.mode} onChange={(e) => { const next = { ...draft, mode: e.target.value as "LocalStorage" | "MongoDB" }; setDraft(next); commitDatabase(next); }}><option value="LocalStorage">LocalStorage / database.db</option><option value="MongoDB">MongoDB</option></select></label>{draft.mode === "MongoDB" && <><label className="field"><span>Mongo username</span><input value={draft.mongoUsername} onChange={(e) => setDraft({ ...draft, mongoUsername: e.target.value })} placeholder="shadabkan76_db_user" /></label><label className="field"><span>Mongo password</span><input type="password" value={draft.mongoPassword} onChange={(e) => setDraft({ ...draft, mongoPassword: e.target.value })} placeholder="Enter password" /></label></>}{draft.mode === "LocalStorage" && <p className="muted">LocalStorage mode keeps everything in the shared database.db file. Switch back to MongoDB anytime and your username/password stay saved.</p>}<button className="btn-primary full" onClick={() => { commitDatabase(draft); }}>Save Database Setup</button></section></div></div>;
+  return <div><div className="admin-section-head"><div><h2>Database</h2><p>Import/export data and configure LocalStorage, database.db, or MongoDB connection details.</p></div></div><section className="admin-panel"><h3>Storage Usage</h3><div className="metric-grid"><div><strong>{fmt(totalBytes)}</strong><span>Data used</span></div><div><strong>{storageEstimate.quota ? fmt(storageEstimate.quota - (storageEstimate.usage ?? 0)) : "Unknown"}</strong><span>Available data</span></div><div><strong>{fmt(bytes(data.animes))}</strong><span>Anime data</span></div><div><strong>{fmt(bytes(data.users))}</strong><span>User data</span></div><div><strong>{fmt(bytes(data.collections))}</strong><span>Collection data</span></div><div><strong>{data.animes.length}</strong><span>Animes</span></div><div><strong>{episodeCount}</strong><span>Episodes</span></div><div><strong>{sourceCount}</strong><span>Video sources</span></div><div><strong>{data.users.length}</strong><span>Accounts</span></div></div><p className="muted">When the Node server is running, LocalStorage is mirrored into database.db so all accounts load the same anime data.</p></section><div className="site-settings-grid"><section className="admin-panel"><h3>Import / Export</h3><button className="btn-outline full" onClick={() => download("animes.json", data.animes)}>Export Animes</button><label className="field"><span>Import animes data</span><input type="file" accept="application/json" onChange={(e) => importJson(e.target.files?.[0], "animes")} /></label><button className="btn-outline full" onClick={() => download("users.json", data.users)}>Export Users</button><label className="field"><span>Import users data</span><input type="file" accept="application/json" onChange={(e) => importJson(e.target.files?.[0], "users")} /></label></section><section className="admin-panel"><h3>Database Setup</h3><label className="field"><span>Storage mode</span><select value={draft.mode} onChange={(e) => setDraft({ ...draft, mode: e.target.value as "LocalStorage" | "MongoDB" })}><option>LocalStorage</option><option>MongoDB</option></select></label>{draft.mode === "MongoDB" && <><label className="field"><span>Mongo URI</span><input value={draft.mongoUri} onChange={(e) => setDraft({ ...draft, mongoUri: e.target.value })} /></label><label className="field"><span>Database name</span><input value={draft.databaseName} onChange={(e) => setDraft({ ...draft, databaseName: e.target.value })} /></label><label className="field"><span>Collection prefix</span><input value={draft.collectionPrefix} onChange={(e) => setDraft({ ...draft, collectionPrefix: e.target.value })} /></label></>}<button className="btn-primary full" onClick={() => commit({ ...data, database: draft })}>Save Database Setup</button></section></div></div>;
 }
 
 function DiscordAdmin({ data, commit }: { data: AppData; commit: (d: AppData) => void }) {
@@ -1679,71 +1593,143 @@ function FooterAdmin({ data, commit, setMessage }: { data: AppData; commit: (d: 
 }
 
 function TermsAdmin({ data, commit, setMessage }: { data: AppData; commit: (d: AppData) => void; setMessage: (v: string) => void }) {
-  const defaultTermsText = "# Terms & service\n\n## Account\n**Details**";
-  const [termsText, setTermsText] = useState(data.settings.termsText || defaultTermsText);
-  useEffect(() => setTermsText(data.settings.termsText || defaultTermsText), [data.settings.termsText]);
+  const [termsText, setTermsText] = useState(data.settings.termsText);
+  useEffect(() => setTermsText(data.settings.termsText), [data.settings.termsText]);
   const save = () => {
-    commit({ ...data, settings: { ...data.settings, termsText: termsText || defaultTermsText } });
+    commit({ ...data, settings: { ...data.settings, termsText } });
     setMessage("Saved changes successfully.");
   };
-  return <div><div className="admin-section-head"><div><h2>Terms</h2><p>Write your Terms page manually with simple markdown placeholders.</p></div></div><div className="site-settings-grid"><section className="admin-panel"><label className="field"><span>Terms editor</span><textarea className="terms-editor" value={termsText || ""} onChange={(e) => setTermsText(e.target.value)} placeholder={"# Terms & service\n\n## Account\n**Details**"} /></label><p className="muted">Placeholders: # big title, ## small big title, **bold text**</p><button className="btn-primary full" onClick={save}>Save Terms Page</button></section><section className="admin-panel markdown-preview"><h3>Preview</h3><MarkdownTerms text={termsText || defaultTermsText} /></section></div></div>;
+  return <div><div className="admin-section-head"><div><h2>Terms</h2><p>Write your Terms page manually with simple markdown placeholders.</p></div></div><div className="site-settings-grid"><section className="admin-panel"><label className="field"><span>Terms editor</span><textarea className="terms-editor" value={termsText} onChange={(e) => setTermsText(e.target.value)} placeholder={"# Terms & service\n\n## Account\n**Details**"} /></label><p className="muted">Placeholders: # big title, ## small big title, **bold text**</p><button className="btn-primary full" onClick={save}>Save Terms Page</button></section><section className="admin-panel markdown-preview"><h3>Preview</h3><MarkdownTerms text={termsText} /></section></div></div>;
 }
 
 type AiChatMessage = { role: "user" | "assistant"; content: string };
 
-const withAiDefaults = (ai?: Partial<AppData["ai"]>) => ({ ...defaultAi, ...(ai ?? {}) });
-
 function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: AppData; commit: (d: AppData) => void; currentUser: User | null; setMessage: (v: string) => void }) {
-  const [draft, setDraft] = useState(withAiDefaults(data.ai));
+  const [draft, setDraft] = useState(data.ai);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [messages, setMessages] = useState<AiChatMessage[]>([{ role: "assistant", content: "Ani Ai online. Save your OpenRouter key/model, then ask me about the website or command me to import anime from AniList." }]);
-  useEffect(() => setDraft(withAiDefaults(data.ai)), [data.ai]);
+  useEffect(() => setDraft(data.ai), [data.ai]);
   const save = () => {
-    commit(withAudit({ ...data, ai: withAiDefaults(draft) }, currentUser, "settings:edit", "Ani Ai", "Updated OpenRouter AI settings"));
+    commit(withAudit({ ...data, ai: draft }, currentUser, "settings:edit", "Ani Ai", "Updated OpenRouter AI settings"));
     setMessage("Saved changes successfully.");
   };
   const pushAssistant = (content: string) => setMessages((prev) => [...prev, { role: "assistant", content }]);
-  const fetchJsonWithRetry = async (url: string, init?: RequestInit, retries = 3) => {
-    let lastError: unknown = null;
-    for (let attempt = 0; attempt <= retries; attempt += 1) {
-      try {
-        const response = await fetch(url, init);
-        if (response.status === 429 || response.status >= 500) throw new Error(`Provider busy (${response.status})`);
-        if (!response.ok) throw new Error(`Provider request failed (${response.status})`);
-        return await response.json();
-      } catch (error) {
-        lastError = error;
-        if (attempt === retries) break;
-        await wait(850 + attempt * 650);
+  const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+  const formatElapsed = (ms: number) => {
+    const seconds = Math.round(ms / 1000);
+    if (seconds < 60) return `${seconds} second${seconds === 1 ? "" : "s"}`;
+    const minutes = Math.floor(seconds / 60);
+    const rest = seconds % 60;
+    return `${minutes} minute${minutes === 1 ? "" : "s"} ${rest} second${rest === 1 ? "" : "s"}`;
+  };
+  const normalizeGenre = (value: string) => {
+    const cleaned = value.toLowerCase().replace(/[()/-]/g, " ").replace(/\s+/g, " ").trim();
+    return genreAliases.get(cleaned) ?? allGenreOptions.find((genre) => genre.toLowerCase() === cleaned) ?? "";
+  };
+  const parseRequestedGenre = (command: string) => {
+    const lower = command.toLowerCase();
+    return allGenreOptions.find((genre) => lower.includes(genre.toLowerCase())) || [...genreAliases.entries()].find(([alias]) => lower.includes(alias))?.[1] || "";
+  };
+  const dedupeAnime = (items: Anime[]) => {
+    const seen = new Set<string>();
+    return items.filter((anime) => {
+      const key = anime.anilistId ? `anilist:${anime.anilistId}` : anime.malId ? `mal:${anime.malId}` : `title:${slugify(anime.title)}:${anime.year}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
+  const mergeAnime = (incoming: Anime[]) => {
+    const byKey = new Map<string, Anime>();
+    for (const anime of data.animes) {
+      byKey.set(anime.anilistId ? `anilist:${anime.anilistId}` : anime.malId ? `mal:${anime.malId}` : `title:${slugify(anime.title)}:${anime.year}`, anime);
+    }
+    const fresh: Anime[] = [];
+    const updated: Anime[] = [];
+    for (const anime of dedupeAnime(incoming)) {
+      const key = anime.anilistId ? `anilist:${anime.anilistId}` : anime.malId ? `mal:${anime.malId}` : `title:${slugify(anime.title)}:${anime.year}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        byKey.set(key, { ...existing, ...anime, seasons: existing.seasons });
+        updated.push(anime);
+      } else {
+        fresh.push(anime);
+        byKey.set(key, anime);
       }
     }
-    throw lastError instanceof Error ? lastError : new Error("Provider request failed.");
+    const existingKeys = new Set(data.animes.map((anime) => anime.anilistId ? `anilist:${anime.anilistId}` : anime.malId ? `mal:${anime.malId}` : `title:${slugify(anime.title)}:${anime.year}`));
+    return { animes: [...fresh, ...data.animes.map((anime) => byKey.get(anime.anilistId ? `anilist:${anime.anilistId}` : anime.malId ? `mal:${anime.malId}` : `title:${slugify(anime.title)}:${anime.year}`) ?? anime)], fresh: fresh.length, updated: updated.filter((anime) => existingKeys.has(anime.anilistId ? `anilist:${anime.anilistId}` : anime.malId ? `mal:${anime.malId}` : `title:${slugify(anime.title)}:${anime.year}`)).length };
   };
-  const fetchAniListPage = async (page = 1, perPage = 50) => {
-    const query = `query($page:Int,$perPage:Int){Page(page:$page,perPage:$perPage){pageInfo{currentPage hasNextPage lastPage total}media(type:ANIME,sort:POPULARITY_DESC){id idMal format season seasonYear status title{english romaji native} description coverImage{large extraLarge} bannerImage genres tags{name} averageScore studios(isMain:true){nodes{name}}}}}`;
-    const json = await fetchJsonWithRetry("https://graphql.anilist.co", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { page, perPage } }) });
-    return {
-      media: (json?.data?.Page?.media ?? []) as AniListMedia[],
-      pageInfo: json?.data?.Page?.pageInfo ?? { hasNextPage: false, total: 0 }
-    };
+  const fetchAniListPage = async (page = 1, perPage = 50, genre = ""): Promise<AniListPageResult> => {
+    const query = `query($page:Int,$perPage:Int,$genre:[String],$isAdult:Boolean){Page(page:$page,perPage:$perPage){pageInfo{total currentPage lastPage hasNextPage}media(type:ANIME,genre_in:$genre,isAdult:$isAdult,sort:POPULARITY_DESC){id idMal format season seasonYear status isAdult title{english romaji native} description coverImage{large extraLarge} bannerImage genres tags{name} averageScore studios(isMain:true){nodes{name}}}}}`;
+    const variables = { page, perPage, genre: genre && genre !== "Hentai" ? [genre] : undefined, isAdult: genre === "Hentai" ? true : undefined };
+    const response = await fetch("https://graphql.anilist.co", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables }) });
+    if (!response.ok) throw new Error("AniList import failed.");
+    const json = await response.json();
+    return json.data.Page as AniListPageResult;
   };
-  const fetchMALPage = async (page = 1, limit = 25) => {
-    const json = await fetchJsonWithRetry(`https://api.jikan.moe/v4/anime?page=${page}&limit=${limit}&order_by=popularity&sort=asc&sfw=false`);
-    return {
-      media: (json?.data ?? []) as JikanAnimeMedia[],
-      pageInfo: { hasNextPage: !!json?.pagination?.has_next_page, total: json?.pagination?.items?.total ?? 0 }
-    };
+  const fetchAniListPageWithRetry = async (page = 1, perPage = 50, genre = "", retries = 4): Promise<AniListPageResult> => {
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        return await fetchAniListPage(page, perPage, genre);
+      } catch (error) {
+        if (attempt === retries) throw error;
+        await sleep(1000 + attempt * 1500);
+      }
+    }
+    throw new Error("AniList import failed.");
   };
   const fetchAniListOne = async (id: string) => {
-    const query = `query($id:Int){Media(id:$id,type:ANIME){id idMal format season seasonYear status title{english romaji native} description coverImage{large extraLarge} bannerImage genres tags{name} averageScore studios(isMain:true){nodes{name}}}}`;
+    const query = `query($id:Int){Media(id:$id,type:ANIME){id idMal format season seasonYear status isAdult title{english romaji native} description coverImage{large extraLarge} bannerImage genres tags{name} averageScore studios(isMain:true){nodes{name}}}}`;
     const response = await fetch("https://graphql.anilist.co", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { id: Number(id) } }) });
     if (!response.ok) throw new Error("AniList fetch failed.");
     return (await response.json()).data.Media as AniListMedia;
   };
+  const fetchJikanPage = async (page = 1, limit = 25, genre = "") => {
+    const genreId: Record<string, number> = { Action: 1, Adventure: 2, Comedy: 4, Drama: 8, Fantasy: 10, Horror: 14, Mystery: 7, Romance: 22, "Sci-Fi": 24, Sports: 30, Supernatural: 37, Thriller: 41, Hentai: 12 };
+    const params = new URLSearchParams({ page: String(page), limit: String(limit), sfw: "false", order_by: "popularity", sort: "asc" });
+    if (genre && genreId[genre]) params.set("genres", String(genreId[genre]));
+    const response = await fetch(`https://api.jikan.moe/v4/anime?${params.toString()}`);
+    if (!response.ok) throw new Error("MAL/Jikan import failed.");
+    return await response.json() as { pagination?: { last_visible_page?: number; has_next_page?: boolean; items?: { total?: number } }; data?: any[] };
+  };
+  const fetchJikanPageWithRetry = async (page = 1, limit = 25, genre = "", retries = 4) => {
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        return await fetchJikanPage(page, limit, genre);
+      } catch (error) {
+        if (attempt === retries) throw error;
+        await sleep(1400 + attempt * 1800);
+      }
+    }
+    throw new Error("MAL/Jikan import failed.");
+  };
+  const animeFromJikan = (item: any): Anime => {
+    const genres = [item.genres, item.explicit_genres, item.themes, item.demographics].flat().filter(Boolean).map((genre: any) => normalizeGenre(genre.name || "") || genre.name).filter(Boolean);
+    const uniqueGenres = Array.from(new Set(genres.length ? genres : ["Action"]));
+    return {
+      ...blankAnime(),
+      id: `mal-${item.mal_id}`,
+      malId: String(item.mal_id),
+      format: item.type === "Movie" ? "MOVIE" : item.type === "OVA" ? "OVA" : item.type === "ONA" ? "ONA" : item.type === "Special" ? "SPECIAL" : "TV",
+      title: item.title_english || item.title || item.title_japanese || `MAL ${item.mal_id}`,
+      year: item.year || item.aired?.prop?.from?.year || new Date().getFullYear(),
+      studio: item.studios?.[0]?.name || "",
+      genre: uniqueGenres[0],
+      genres: uniqueGenres,
+      tags: Array.from(new Set([...(item.themes ?? []), ...(item.demographics ?? [])].map((tag: any) => tag.name).filter(Boolean))).slice(0, 10),
+      rating: item.score || 0,
+      status: item.status || "Unknown",
+      poster: item.images?.jpg?.large_image_url || item.images?.webp?.large_image_url || "",
+      banner: item.trailer?.images?.maximum_image_url || item.images?.jpg?.large_image_url || "",
+      synopsis: item.synopsis || "",
+      seasons: []
+    };
+  };
   const runLocalCommand = async (command: string) => {
     const lower = command.toLowerCase();
-    const founderOnly = /add all anime|add all animes|delete all anime|delete all animes|delete all user|delete all users/i.test(command);
+    const founderOnly = /add all anime|add all animes|import all anime|import all animes|delete all anime|delete all animes|delete all user|delete all users/i.test(command);
     if (founderOnly && currentUser?.role !== "founder") return "Denied. Only founder accounts can run add-all or delete-all commands.";
     if (/(delete|edit).*(founder)/i.test(command)) return "Denied. Ani Ai cannot edit or delete founder role users.";
     if (/delete all anime|delete all animes/i.test(command)) {
@@ -1766,74 +1752,77 @@ function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: AppData; 
       commit(withAudit({ ...data, animes }, currentUser, exists ? "anime:edit" : "anime:create", anime.title, `Ani Ai synced AniList ID ${singleId}`));
       return `${exists ? "Updated" : "Added"} ${anime.title} from AniList.`;
     }
-    const importPlan = parseAniAiImportCommand(command);
-    if (importPlan) {
-      const animeKey = (anime: Pick<Anime, "title" | "year" | "anilistId" | "malId" | "id">) => anime.anilistId || anime.malId || `${anime.title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()}-${anime.year}`;
-      const existingIds = new Set(data.animes.map((anime) => animeKey(anime)));
-      const seenIncoming = new Set<string>();
-      const collected: Anime[] = [];
-      const startedAt = Date.now();
-      const sourceOrder = importPlan.source === "mal" ? (["mal"] as const) : importPlan.source === "anilist" ? (["anilist"] as const) : (["anilist", "mal"] as const);
-      const matchesGenre = (mediaGenres: string[] | undefined, mediaFormat?: string, mediaStatus?: string) => {
-        if (!importPlan.genre) return true;
-        const target = normalizeGenreLabel(importPlan.genre).toLowerCase();
-        const searchable = new Set<string>([
-          ...(mediaGenres ?? []),
-          mediaFormat || "",
-          mediaStatus || ""
-        ].map((value) => value.toLowerCase()));
-        return searchable.has(target) || [...searchable].some((value) => value.includes(target) || target.includes(value));
-      };
-
-      pushAssistant(importPlan.mode === "all"
-        ? `Starting full ${sourceOrder.length > 1 ? "AniList + MyAnimeList" : sourceOrder[0] === "mal" ? "MyAnimeList" : "AniList"} import. I will keep paging until the catalog ends.`
-        : `Starting ${sourceOrder.length > 1 ? "AniList + MyAnimeList" : sourceOrder[0] === "mal" ? "MyAnimeList" : "AniList"} import for ${importPlan.limit} anime${importPlan.genre ? ` in ${normalizeGenreLabel(importPlan.genre)}` : ""}. I’ll keep searching until I find enough matches.`);
-
-      for (const source of sourceOrder) {
-        let page = 1;
-        let hasNextPage = true;
-        let providerTotal = 0;
-        while (hasNextPage) {
-          const batch = source === "mal" ? await fetchMALPage(page, 25) : await fetchAniListPage(page, 50);
-          if (!providerTotal && Number(batch.pageInfo?.total)) {
-            providerTotal = Number(batch.pageInfo.total);
-            const estimatedSeconds = Math.ceil(providerTotal / 50);
-            pushAssistant(`Found about ${providerTotal.toLocaleString()} anime in ${source === "mal" ? "MyAnimeList" : "AniList"}. At 50 anime per second, estimated time is about ${estimatedSeconds < 60 ? `${estimatedSeconds} seconds` : `${Math.ceil(estimatedSeconds / 60)} minutes`}.`);
-          }
-          hasNextPage = !!batch.pageInfo?.hasNextPage;
-          const incoming = source === "mal"
-            ? (batch.media as JikanAnimeMedia[]).map((media) => animeFromJikan(media))
-            : (batch.media as AniListMedia[]).map((media) => animeFromAniList(media));
-          for (const anime of incoming) {
-            if (!matchesGenre(anime.genres?.length ? anime.genres : [anime.genre], anime.format, anime.status)) continue;
-            const key = anime.anilistId || anime.malId || `${anime.title.toLowerCase()}-${anime.year}`;
-            if (seenIncoming.has(key)) continue;
-            seenIncoming.add(key);
-            collected.push(anime);
-            if (importPlan.mode === "count" && collected.length >= importPlan.limit) break;
-          }
-          if (importPlan.mode === "count" && collected.length >= importPlan.limit) break;
-          if (importPlan.mode === "all" && !hasNextPage) break;
-          page += 1;
-          if (page % 20 === 0) pushAssistant(`Still importing ${source === "mal" ? "MyAnimeList" : "AniList"}... ${collected.length.toLocaleString()} anime collected so far.`);
-          await wait(source === "mal" ? 700 : 1000);
-          if (page > 2000) break;
-        }
-        if (importPlan.mode === "count" && collected.length >= importPlan.limit) break;
+    const limitedImport = command.match(/(?:add|import)\s+(\d+)(?:\s+(.+?))?\s+(?:anime|animes|titles)\b/i);
+    if (limitedImport) {
+      const requested = Math.min(Math.max(Number(limitedImport[1]), 1), 500);
+      const genre = parseRequestedGenre(limitedImport[2] || "");
+      const started = Date.now();
+      const perPage = 50;
+      const pages = Math.ceil(requested / perPage);
+      pushAssistant(`Found command: add ${requested}${genre ? ` ${genre}` : ""} anime. Estimated time: about ${Math.max(3, pages * 2)} seconds.`);
+      const incoming: Anime[] = [];
+      for (let page = 1; page <= pages; page++) {
+        const result = await fetchAniListPageWithRetry(page, perPage, genre);
+        incoming.push(...result.media.map(animeFromAniList));
       }
-
-      const selectedMedia = importPlan.mode === "count" ? collected.slice(0, importPlan.limit) : collected;
-      const fresh = selectedMedia.filter((anime) => {
-        const key = animeKey(anime);
-        return !existingIds.has(key);
-      });
-      const sourceLabel = sourceOrder.length > 1 ? "AniList + MyAnimeList" : sourceOrder[0] === "mal" ? "MyAnimeList" : "AniList";
-      const next = withAudit({ ...data, animes: [...fresh, ...data.animes] }, currentUser, "ai:command", "Ani Ai", `Imported ${fresh.length} anime from ${sourceLabel}`);
-      commit(next);
-      const elapsedSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-      return importPlan.mode === "all"
-        ? `Done All Anime added. Imported ${fresh.length.toLocaleString()} new anime from ${sourceLabel} in ${elapsedSeconds < 60 ? `${elapsedSeconds} seconds` : `${Math.ceil(elapsedSeconds / 60)} minutes`} and skipped ${(selectedMedia.length - fresh.length).toLocaleString()} duplicate(s).`
-        : `Done All Anime added. Imported ${fresh.length.toLocaleString()} new anime from ${sourceLabel}${importPlan.genre ? ` for ${normalizeGenreLabel(importPlan.genre)}` : ""} in ${elapsedSeconds < 60 ? `${elapsedSeconds} seconds` : `${Math.ceil(elapsedSeconds / 60)} minutes`} and skipped ${(selectedMedia.length - fresh.length).toLocaleString()} duplicate(s).`;
+      const selected = incoming.slice(0, requested);
+      const merged = mergeAnime(selected);
+      commit(withAudit({ ...data, animes: merged.animes }, currentUser, "ai:command", "Ani Ai", `Imported ${merged.fresh} ${genre} anime`));
+      setMessage("Done Anime added");
+      return `Done Anime added. Found ${incoming.length}${genre ? ` ${genre}` : ""} anime from AniList, added ${merged.fresh}, updated ${merged.updated}, skipped ${selected.length - merged.fresh} duplicate(s). Time: ${formatElapsed(Date.now() - started)}.`;
+    }
+    if (/add all anime|add all animes|import all anime|import all animes|from anilist|from myanimelist|from mal/i.test(command)) {
+      const started = Date.now();
+      const fullImport = /all/i.test(command);
+      const requested = Number(command.match(/(\d+)\s*(anime|animes|titles|records)?/i)?.[1] || 0);
+      const perPage = 50;
+      const failedAniListPages: number[] = [];
+      const failedMalPages: number[] = [];
+      const firstAniList = await fetchAniListPageWithRetry(1, perPage);
+      const aniListTotal = firstAniList.pageInfo.total || firstAniList.media.length;
+      const aniListPages = fullImport ? (firstAniList.pageInfo.lastPage || Math.ceil(aniListTotal / perPage)) : Math.ceil(Math.max(requested || 1500, 50) / perPage);
+      let firstJikan: Awaited<ReturnType<typeof fetchJikanPageWithRetry>> | null = null;
+      try {
+        firstJikan = /mal|myanimelist|all/i.test(command) ? await fetchJikanPageWithRetry(1, 25) : null;
+      } catch {
+        failedMalPages.push(1);
+      }
+      const malTotal = firstJikan?.pagination?.items?.total || 0;
+      const malPages = firstJikan ? (fullImport ? (firstJikan.pagination?.last_visible_page || Math.ceil(malTotal / 25)) : Math.ceil(Math.max(requested || 1500, 25) / 25)) : 0;
+      const estimatedSeconds = Math.ceil((aniListPages * 0.8) + (malPages * 0.45));
+      pushAssistant(`I found about ${aniListTotal} anime in AniList and ${malTotal || "unknown"} anime in MyAnimeList/MAL. Estimated import time: ${formatElapsed(estimatedSeconds * 1000)}. Starting import now.`);
+      const incoming: Anime[] = firstAniList.media.map(animeFromAniList);
+      for (let page = 2; page <= aniListPages; page++) {
+        try {
+          const result = await fetchAniListPageWithRetry(page, perPage);
+          incoming.push(...result.media.map(animeFromAniList));
+        } catch {
+          failedAniListPages.push(page);
+          pushAssistant(`AniList page ${page} failed after retries. Continuing with next page.`);
+        }
+        if (page % 25 === 0) pushAssistant(`AniList progress: ${incoming.length}/${aniListTotal || "unknown"} fetched.`);
+        await sleep(250);
+      }
+      if (firstJikan) {
+        incoming.push(...(firstJikan.data ?? []).map(animeFromJikan));
+        for (let page = 2; page <= malPages; page++) {
+          try {
+            const result = await fetchJikanPageWithRetry(page, 25);
+            incoming.push(...(result.data ?? []).map(animeFromJikan));
+          } catch {
+            failedMalPages.push(page);
+            pushAssistant(`MAL page ${page} failed after retries. Continuing with next page.`);
+          }
+          if (page % 50 === 0) pushAssistant(`MAL progress: page ${page}/${malPages}. Total fetched from both sources: ${incoming.length}.`);
+          await sleep(450);
+        }
+      }
+      const selected = fullImport ? incoming : incoming.slice(0, requested || 1500);
+      const merged = mergeAnime(selected);
+      commit(withAudit({ ...data, animes: merged.animes }, currentUser, "ai:command", "Ani Ai", `Imported ${merged.fresh} anime from AniList/MAL`));
+      const elapsed = formatElapsed(Date.now() - started);
+      setMessage("Done All Anime added");
+      return `Done All Anime added. I found ${aniListTotal} anime in AniList and ${malTotal || "unknown"} anime in MyAnimeList/MAL. Added ${merged.fresh}, updated ${merged.updated}, skipped ${selected.length - merged.fresh} duplicate(s). Failed pages after retries: AniList ${failedAniListPages.length}, MAL ${failedMalPages.length}. It took ${elapsed}.`;
     }
     const deleteUserEmail = command.match(/delete user\s+([^\s]+)/i)?.[1];
     if (deleteUserEmail) {
@@ -1846,12 +1835,12 @@ function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: AppData; 
     return "";
   };
   const callOpenRouter = async (command: string) => {
-    if (!(draft.openRouterKey ?? "").trim()) return "Add and save your OpenRouter API key first.";
-    const siteContext = `Website: ${data.settings.siteName}. Anime: ${data.animes.length}. Users: ${data.users.length}. News: ${data.news.length}. Current role: ${currentUser?.role || "guest"}. Founder accounts are protected.`;
+    if (!draft.openRouterKey.trim()) return "Add and save your OpenRouter API key first.";
+    const siteContext = `Website: ${data.settings.siteName}. Anime: ${data.animes.length}. Users: ${data.users.length}. News: ${data.news.length}. Current role: ${currentUser?.role || "guest"}. Founder accounts are protected. Supported local commands include: add 10 adventure anime, add 25 Sci-Fi anime, add anilist 21, add all anime from AniList and MyAnimeList/MAL. Genres: ${allGenreOptions.join(", ")}.`;
     const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${draft.openRouterKey ?? ""}`, "HTTP-Referer": location.origin, "X-Title": data.settings.siteName || "AniSaw" },
-      body: JSON.stringify({ model: draft.model || defaultAi.model, messages: [{ role: "system", content: `${draft.systemPrompt || defaultAi.systemPrompt}\n${siteContext}` }, ...messages.slice(-8), { role: "user", content: command }] })
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${draft.openRouterKey}`, "HTTP-Referer": location.origin, "X-Title": data.settings.siteName || "AniSaw" },
+      body: JSON.stringify({ model: draft.model, messages: [{ role: "system", content: `${draft.systemPrompt}\n${siteContext}` }, ...messages.slice(-8), { role: "user", content: command }] })
     });
     const json = await response.json();
     if (!response.ok) throw new Error(json?.error?.message || "OpenRouter request failed.");
@@ -1873,7 +1862,7 @@ function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: AppData; 
       setBusy(false);
     }
   };
-  return <div><div className="admin-section-head"><div><h2>Ani Ai</h2><p>OpenRouter powered admin agent with AniList import commands and founder-only protection.</p></div><button className="btn-primary" onClick={save}>Save AI Settings</button></div><div className="site-settings-grid"><section className="admin-panel"><label className="field"><span>OpenRouter API key</span><input type="password" value={draft.openRouterKey ?? ""} onChange={(e) => setDraft({ ...draft, openRouterKey: e.target.value })} placeholder="sk-or-..." /></label><label className="field"><span>OpenRouter AI model</span><input value={draft.model ?? defaultAi.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} placeholder="openai/gpt-4o-mini" /></label><label className="field"><span>System prompt</span><textarea value={draft.systemPrompt ?? defaultAi.systemPrompt} onChange={(e) => setDraft({ ...draft, systemPrompt: e.target.value })} /></label><p className="muted">Founder-only commands: add all anime, delete all anime, delete all users. Founder users can never be edited or deleted by Ani Ai.</p></section><section className="admin-panel ai-panel"><div className="ai-chat">{messages.map((message, index) => <div key={index} className={`ai-message ${message.role} ${message.content.startsWith("Done All Anime added") ? "success" : ""}`}><strong>{message.role === "user" ? "You" : "Ani Ai"}</strong><p>{message.content}</p></div>)}</div><div className="ai-input-row"><input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void send(); }} placeholder="Ask Ani Ai or type: add anilist 21" /><button className="btn-primary" disabled={busy} onClick={send}>{busy ? "Working..." : "Send"}</button></div></section></div></div>;
+  return <div><div className="admin-section-head"><div><h2>Ani Ai</h2><p>OpenRouter powered admin agent with AniList, MAL, genre import, and founder-only bulk protection.</p></div><button className="btn-primary" onClick={save}>Save AI Settings</button></div><div className="site-settings-grid"><section className="admin-panel"><label className="field"><span>OpenRouter API key</span><input type="password" value={draft.openRouterKey} onChange={(e) => setDraft({ ...draft, openRouterKey: e.target.value })} placeholder="sk-or-..." /></label><label className="field"><span>OpenRouter AI model</span><input value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} placeholder="openai/gpt-4o-mini" /></label><label className="field"><span>System prompt</span><textarea value={draft.systemPrompt} onChange={(e) => setDraft({ ...draft, systemPrompt: e.target.value })} /></label><p className="muted">Commands: add 10 adventure anime, add 25 Sci-Fi anime, add anilist 21, add all anime from AniList and MAL. Full imports are founder-only and can take several minutes.</p></section><section className="admin-panel ai-panel"><div className="ai-chat">{messages.map((message, index) => <div key={index} className={`ai-message ${message.role} ${/^Done/i.test(message.content) ? "success" : ""}`}><strong>{message.role === "user" ? "You" : "Ani Ai"}</strong><p>{message.content}</p></div>)}</div><div className="ai-input-row"><input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void send(); }} placeholder="Try: add 10 adventure anime" /><button className="btn-primary" disabled={busy} onClick={send}>{busy ? "Working..." : "Send"}</button></div></section></div></div>;
 }
 
 function UsersAdmin({ data, commit, currentUser }: { data: AppData; commit: (d: AppData) => void; currentUser: User | null }) {
@@ -1899,7 +1888,7 @@ function UsersAdmin({ data, commit, currentUser }: { data: AppData; commit: (d: 
     commit(withAudit({ ...data, users: data.users.filter((item) => item.id !== user.id) }, currentUser, "user:delete", user.email, `Deleted user ${user.email}`));
   };
   const visibleUsers = data.users.filter((user) => [user.username, user.email].join(" ").toLowerCase().includes(searchUser.toLowerCase()));
-  return <div><div className="admin-section-head"><div><h2>Users</h2><p>Role edits follow the founder/co-founder/owner/admin/staff permission ladder.</p></div></div><label className="field"><span>Search users</span><input value={searchUser} onChange={(e) => setSearchUser(e.target.value)} placeholder="Username or email" /></label><div className="admin-user-grid"><section className="admin-panel"><h3>Add User</h3><label className="field"><span>Email</span><input value={draft.email} onChange={(e) => setDraft({ ...draft, email: e.target.value })} /></label><label className="field"><span>Username</span><input value={draft.username} onChange={(e) => setDraft({ ...draft, username: e.target.value })} /></label><label className="field"><span>Password</span><input type="password" value={draft.password} onChange={(e) => setDraft({ ...draft, password: e.target.value })} /></label><label className="field"><span>Role</span><select value={draft.role} onChange={(e) => setDraft({ ...draft, role: e.target.value as UserRole })}>{roleOptions.map((role) => <option key={role} value={role}>{roleDisplay(role)}</option>)}</select></label><button className="btn-primary full" onClick={addUser}>Add User</button></section><section className="admin-panel"><h3>Edit User</h3>{editing ? <><label className="field"><span>Email</span><input value={editing.email} onChange={(e) => setEditing({ ...editing, email: e.target.value })} disabled={!canEditUser(editing)} /></label><label className="field"><span>Username</span><input value={editing.username} onChange={(e) => setEditing({ ...editing, username: e.target.value })} disabled={!canEditUser(editing)} /></label><label className="field"><span>Role</span><select value={editing.role} onChange={(e) => setEditing({ ...editing, role: e.target.value as UserRole })} disabled={!canEditRole(editing)}>{roleOptions.map((role) => <option key={role} value={role}>{roleDisplay(role)}</option>)}</select></label><button className="btn-primary" onClick={saveEdit}>Save User</button></> : <p className="muted">Select a user to edit.</p>}</section></div><div className="admin-table">{visibleUsers.map((user) => <div className="admin-table-row" key={user.id}><span>{user.username}<small>{canEditUser(user) ? "" : " Protected"}</small></span><small>{user.email}</small><small><RoleBadge role={user.role} compact /></small><button className="btn-outline" onClick={() => setEditing(user)}>Edit</button><button className="danger" disabled={!canEditUser(user)} onClick={() => deleteUser(user)}>Delete</button></div>)}</div></div>;
+  return <div><div className="admin-section-head"><div><h2>Users</h2><p>Role edits follow the Founder/Co Founder/Owner/Admin/Staff permission ladder.</p></div></div><label className="field"><span>Search users</span><input value={searchUser} onChange={(e) => setSearchUser(e.target.value)} placeholder="Username or email" /></label><div className="admin-user-grid"><section className="admin-panel"><h3>Add User</h3><label className="field"><span>Email</span><input value={draft.email} onChange={(e) => setDraft({ ...draft, email: e.target.value })} /></label><label className="field"><span>Username</span><input value={draft.username} onChange={(e) => setDraft({ ...draft, username: e.target.value })} /></label><label className="field"><span>Password</span><input type="password" value={draft.password} onChange={(e) => setDraft({ ...draft, password: e.target.value })} /></label><label className="field"><span>Role</span><select value={draft.role} onChange={(e) => setDraft({ ...draft, role: e.target.value as UserRole })}>{roleOptions.map((role) => <option key={role} value={role}>{roleLabel[role]}</option>)}</select></label><button className="btn-primary full" onClick={addUser}>Add User</button></section><section className="admin-panel"><h3>Edit User</h3>{editing ? <><label className="field"><span>Email</span><input value={editing.email} onChange={(e) => setEditing({ ...editing, email: e.target.value })} disabled={!canEditUser(editing)} /></label><label className="field"><span>Username</span><input value={editing.username} onChange={(e) => setEditing({ ...editing, username: e.target.value })} disabled={!canEditUser(editing)} /></label><label className="field"><span>Role</span><select value={editing.role} onChange={(e) => setEditing({ ...editing, role: e.target.value as UserRole })} disabled={!canEditRole(editing)}>{roleOptions.map((role) => <option key={role} value={role}>{roleLabel[role]}</option>)}</select></label><button className="btn-primary" onClick={saveEdit}>Save User</button></> : <p className="muted">Select a user to edit.</p>}</section></div><div className="admin-table">{visibleUsers.map((user) => <div className="admin-table-row" key={user.id}><span>{user.username}<small>{canEditUser(user) ? "" : "Protected"}</small></span><small>{user.email}</small><RoleBadge role={user.role} verified={!!user.emailVerified} /><button className="btn-outline" onClick={() => setEditing(user)}>Edit</button><button className="danger" disabled={!canEditUser(user)} onClick={() => deleteUser(user)}>Delete</button></div>)}</div></div>;
 }
 
 function AnimeForm({ draft, setDraft }: { draft: Anime; setDraft: (a: Anime) => void }) {
@@ -1931,42 +1920,37 @@ function AnimeForm({ draft, setDraft }: { draft: Anime; setDraft: (a: Anime) => 
       synopsis: String(media.description ?? draft.synopsis).replace(/<[^>]+>/g, "")
     });
   };
+  const genreOptions = allGenreOptions;
   const toggleGenre = (genre: string, checked: boolean) => {
     const nextGenres = checked ? Array.from(new Set([...(draft.genres ?? []), genre])) : (draft.genres ?? []).filter((item) => item !== genre);
     set({ genres: nextGenres, genre: nextGenres[0] ?? genre });
   };
-  return <div className="form-grid"><div className="anime-image-preview wide"><FastImage className="poster-lock" src={draft.poster} alt={draft.title || "Anime poster"} eager /><div><strong>{draft.title || "Poster preview"}</strong><span>Poster stays locked to 2:3 size after refresh. Banner is only used for hero/detail backgrounds.</span></div></div><div className="anime-banner-preview wide"><div className="anime-banner-preview-img" style={{ backgroundImage: `url(${draft.banner || draft.poster || fallbackImage})` }} /><div><strong>Banner preview</strong><span>{draft.banner ? "This is the wide banner image used in hero/detail backgrounds." : "Add a Banner URL or sync AniList metadata to preview the banner."}</span></div></div><label className="field"><span>AniList ID</span><input value={draft.anilistId ?? ""} onChange={(e) => set({ anilistId: e.target.value })} /></label><label className="field"><span>MAL ID</span><input value={draft.malId ?? ""} onChange={(e) => set({ malId: e.target.value })} /></label><button className="btn-outline wide" onClick={syncAnilist}>Sync Metadata From AniList</button><label className="field"><span>Format</span><select value={draft.format} onChange={(e) => set({ format: e.target.value as Anime["format"] })}><option>TV</option><option>MOVIE</option><option>OVA</option><option>ONA</option><option>SPECIAL</option></select></label><label className="field"><span>Title</span><input value={draft.title} onChange={(e) => set({ title: e.target.value })} /></label><label className="field"><span>Studio</span><input value={draft.studio ?? ""} onChange={(e) => set({ studio: e.target.value })} placeholder="MAPPA, Kyoto Animation..." /></label><label className="field"><span>Year</span><input type="number" value={draft.year} onChange={(e) => set({ year: Number(e.target.value) })} /></label><label className="field"><span>Season</span><select value={draft.season ?? ""} onChange={(e) => set({ season: e.target.value as Anime["season"] })}><option value="">None</option><option>WINTER</option><option>SPRING</option><option>SUMMER</option><option>FALL</option></select></label><div className="field wide"><span>Genres</span><div className="genre-pill-grid">{animeGenreOptions.map((genre) => <button type="button" key={genre} className={(draft.genres ?? []).includes(genre) ? "selected" : ""} onClick={() => toggleGenre(genre, !(draft.genres ?? []).includes(genre))}>{genre}</button>)}</div><small className="muted">Selected: {(draft.genres ?? []).join(", ") || "None"}</small></div><label className="field"><span>Tags comma separated</span><input value={(draft.tags ?? []).join(", ")} onChange={(e) => set({ tags: e.target.value.split(",").map((tag) => tag.trim()).filter(Boolean) })} placeholder="gojo, demons, school" /></label><label className="field"><span>Rating</span><input type="number" step="0.1" value={draft.rating} onChange={(e) => set({ rating: Number(e.target.value) })} /></label><label className="field"><span>Status</span><input value={draft.status} onChange={(e) => set({ status: e.target.value })} /></label><label className="field"><span>Poster URL</span><input value={draft.poster} onChange={(e) => set({ poster: e.target.value })} /></label><label className="field"><span>Banner URL</span><input value={draft.banner} onChange={(e) => set({ banner: e.target.value })} /></label><label className="field wide"><span>Synopsis</span><textarea value={draft.synopsis} onChange={(e) => set({ synopsis: e.target.value })} /></label></div>;
+  return <div className="form-grid"><div className="anime-image-preview wide"><FastImage src={draft.banner || draft.poster} alt={draft.title || "Anime banner"} eager /><FastImage src={draft.poster} alt={draft.title || "Anime poster"} eager /><div><strong>{draft.title || "Image preview"}</strong><span>Poster and banner show here instantly after URL, upload, or AniList sync.</span></div></div><label className="field"><span>AniList ID</span><input value={draft.anilistId ?? ""} onChange={(e) => set({ anilistId: e.target.value })} /></label><label className="field"><span>MAL ID</span><input value={draft.malId ?? ""} onChange={(e) => set({ malId: e.target.value })} /></label><button className="btn-outline wide" onClick={syncAnilist}>Sync Metadata From AniList</button><label className="field"><span>Format</span><select value={draft.format} onChange={(e) => set({ format: e.target.value as Anime["format"] })}><option>TV</option><option>MOVIE</option><option>OVA</option><option>ONA</option><option>SPECIAL</option></select></label><label className="field"><span>Title</span><input value={draft.title} onChange={(e) => set({ title: e.target.value })} /></label><label className="field"><span>Studio</span><input value={draft.studio ?? ""} onChange={(e) => set({ studio: e.target.value })} placeholder="MAPPA, Kyoto Animation..." /></label><label className="field"><span>Year</span><input type="number" value={draft.year} onChange={(e) => set({ year: Number(e.target.value) })} /></label><label className="field"><span>Season</span><select value={draft.season ?? ""} onChange={(e) => set({ season: e.target.value as Anime["season"] })}><option value="">None</option><option>WINTER</option><option>SPRING</option><option>SUMMER</option><option>FALL</option></select></label><div className="field wide"><span>Genres</span><div className="genre-pill-grid">{genreOptions.map((genre) => <button type="button" key={genre} className={(draft.genres ?? []).includes(genre) ? "selected" : ""} onClick={() => toggleGenre(genre, !(draft.genres ?? []).includes(genre))}>{genre}</button>)}</div><small className="muted">Selected: {(draft.genres ?? []).join(", ") || "None"}</small></div><label className="field"><span>Tags comma separated</span><input value={(draft.tags ?? []).join(", ")} onChange={(e) => set({ tags: e.target.value.split(",").map((tag) => tag.trim()).filter(Boolean) })} placeholder="gojo, demons, school" /></label><label className="field"><span>Rating</span><input type="number" step="0.1" value={draft.rating} onChange={(e) => set({ rating: Number(e.target.value) })} /></label><label className="field"><span>Status</span><input value={draft.status} onChange={(e) => set({ status: e.target.value })} /></label><label className="field"><span>Poster URL</span><input value={draft.poster} onChange={(e) => set({ poster: e.target.value })} /></label><label className="field"><span>Banner URL</span><input value={draft.banner} onChange={(e) => set({ banner: e.target.value })} /></label><label className="field wide"><span>Synopsis</span><textarea value={draft.synopsis} onChange={(e) => set({ synopsis: e.target.value })} /></label></div>;
 }
 
-function SeasonManager({ anime, setAnime, setMessage }: { anime: Anime; setAnime: (a: Anime) => void; setMessage: (v: string) => void }) {
+function SeasonManager({ anime, setAnime }: { anime: Anime; setAnime: (a: Anime) => void }) {
   const updateSeasons = (seasons: Season[]) => setAnime({ ...anime, seasons });
-  return <div className="manager"><h2>Add / Edit / Delete Season</h2><button className="btn-outline" onClick={() => updateSeasons([...anime.seasons, { id: makeId("season"), title: `Season ${anime.seasons.length + 1}`, number: anime.seasons.length + 1, parts: [] }])}>Add Season</button>{anime.seasons.map((season) => <SeasonEditor key={season.id} season={season} update={(next) => updateSeasons(anime.seasons.map((s) => s.id === season.id ? next : s))} remove={() => updateSeasons(anime.seasons.filter((s) => s.id !== season.id))} setMessage={setMessage} />)}</div>;
+  return <div className="manager"><h2>Add / Edit / Delete Season</h2><button className="btn-outline" onClick={() => updateSeasons([...anime.seasons, { id: makeId("season"), title: `Season ${anime.seasons.length + 1}`, number: anime.seasons.length + 1, parts: [] }])}>Add Season</button>{anime.seasons.map((season) => <SeasonEditor key={season.id} season={season} update={(next) => updateSeasons(anime.seasons.map((s) => s.id === season.id ? next : s))} remove={() => updateSeasons(anime.seasons.filter((s) => s.id !== season.id))} />)}</div>;
 }
 
-function SeasonEditor({ season, update, remove, setMessage }: { season: Season; update: (s: Season) => void; remove: () => void; setMessage: (v: string) => void }) {
+function SeasonEditor({ season, update, remove }: { season: Season; update: (s: Season) => void; remove: () => void }) {
   const updateParts = (parts: Part[]) => update({ ...season, parts });
   const addEpisodeWithoutPart = () => {
     const first = season.parts[0] ?? { id: makeId("part"), title: "Episodes", episodes: [] };
     const nextPart = { ...first, episodes: [...first.episodes, blankEpisode(first.episodes.length + 1)] };
     updateParts(season.parts.length ? season.parts.map((part) => part.id === first.id ? nextPart : part) : [nextPart]);
   };
-  return <div className="nested-box"><div className="inline-fields"><input value={season.title} onChange={(e) => update({ ...season, title: e.target.value })} /><input type="number" value={season.number} onChange={(e) => update({ ...season, number: Number(e.target.value) })} /><button className="danger" onClick={remove}>Delete Season</button></div><h3>Episodes and Optional Parts</h3><div className="admin-actions"><button className="btn-outline" onClick={addEpisodeWithoutPart}>Add Episode</button><button className="btn-outline" onClick={() => updateParts([...season.parts, { id: makeId("part"), title: `Part ${season.parts.length + 1}`, episodes: [] }])}>Add Part</button></div>{season.parts.map((part) => <PartEditor key={part.id} part={part} update={(next) => updateParts(season.parts.map((p) => p.id === part.id ? next : p))} remove={() => updateParts(season.parts.filter((p) => p.id !== part.id))} setMessage={setMessage} />)}</div>;
+  return <div className="nested-box"><div className="inline-fields"><input value={season.title} onChange={(e) => update({ ...season, title: e.target.value })} /><input type="number" value={season.number} onChange={(e) => update({ ...season, number: Number(e.target.value) })} /><button className="danger" onClick={remove}>Delete Season</button></div><h3>Episodes and Optional Parts</h3><div className="admin-actions"><button className="btn-outline" onClick={addEpisodeWithoutPart}>Add Episode</button><button className="btn-outline" onClick={() => updateParts([...season.parts, { id: makeId("part"), title: `Part ${season.parts.length + 1}`, episodes: [] }])}>Add Part</button></div>{season.parts.map((part) => <PartEditor key={part.id} part={part} update={(next) => updateParts(season.parts.map((p) => p.id === part.id ? next : p))} remove={() => updateParts(season.parts.filter((p) => p.id !== part.id))} />)}</div>;
 }
 
-function PartEditor({ part, update, remove, setMessage }: { part: Part; update: (p: Part) => void; remove: () => void; setMessage: (v: string) => void }) {
+function PartEditor({ part, update, remove }: { part: Part; update: (p: Part) => void; remove: () => void }) {
   const updateEpisodes = (episodes: Episode[]) => update({ ...part, episodes });
-  return <div className="nested-box soft"><div className="inline-fields"><input value={part.title} onChange={(e) => update({ ...part, title: e.target.value })} /><button className="danger" onClick={remove}>Delete Part</button></div><h3>Add / Edit / Delete Episode</h3><button className="btn-outline" onClick={() => updateEpisodes([...part.episodes, blankEpisode(part.episodes.length + 1)])}>Add Episode</button>{part.episodes.map((episode) => <EpisodeEditor key={episode.id} episode={episode} update={(next) => updateEpisodes(part.episodes.map((e) => e.id === episode.id ? next : e))} remove={() => updateEpisodes(part.episodes.filter((e) => e.id !== episode.id))} setMessage={setMessage} />)}</div>;
+  return <div className="nested-box soft"><div className="inline-fields"><input value={part.title} onChange={(e) => update({ ...part, title: e.target.value })} /><button className="danger" onClick={remove}>Delete Part</button></div><h3>Add / Edit / Delete Episode</h3><button className="btn-outline" onClick={() => updateEpisodes([...part.episodes, blankEpisode(part.episodes.length + 1)])}>Add Episode</button>{part.episodes.map((episode) => <EpisodeEditor key={episode.id} episode={episode} update={(next) => updateEpisodes(part.episodes.map((e) => e.id === episode.id ? next : e))} remove={() => updateEpisodes(part.episodes.filter((e) => e.id !== episode.id))} />)}</div>;
 }
 
-function EpisodeEditor({ episode, update, remove, setMessage }: { episode: Episode; update: (e: Episode) => void; remove: () => void; setMessage: (v: string) => void }) {
+function EpisodeEditor({ episode, update, remove }: { episode: Episode; update: (e: Episode) => void; remove: () => void }) {
   const [newSource, setNewSource] = useState<EpisodeSource>({ language: "Japanese", kind: "external", url: "", quality: "1080p" });
-  const addSource = () => {
-    if (!newSource.url) return setMessage("Save changes failed. Add a video link or file first.");
-    if (episode.sources.some((source) => source.language === newSource.language)) return setMessage(`Episode ${episode.number} ${newSource.language} already exists.`);
-    update({ ...episode, sources: [...episode.sources, newSource] });
-    setMessage(`Episode ${episode.number} ${newSource.language} added successfully.`);
-    setNewSource({ language: "Japanese", kind: "external", url: "", quality: "1080p" });
-  };
+  const addSource = () => { if (!newSource.url) return; update({ ...episode, sources: [...episode.sources, newSource] }); setNewSource({ language: "Japanese", kind: "external", url: "", quality: "1080p" }); };
   const readFile = (file?: File) => {
     if (!file) return;
     const reader = new FileReader();
@@ -1975,7 +1959,6 @@ function EpisodeEditor({ episode, update, remove, setMessage }: { episode: Episo
   };
   return <div className="nested-box episode-edit"><div className="form-grid"><label className="field"><span>Episode Title</span><input value={episode.title} onChange={(e) => update({ ...episode, title: e.target.value })} /></label><label className="field"><span>Number</span><input type="number" value={episode.number} onChange={(e) => update({ ...episode, number: Number(e.target.value) })} /></label><label className="field wide"><span>Synopsis</span><textarea value={episode.synopsis} onChange={(e) => update({ ...episode, synopsis: e.target.value })} /></label></div><div className="source-editor"><select value={newSource.language} onChange={(e) => setNewSource({ ...newSource, language: e.target.value as LanguageOption })}>{languageOptions.map((l) => <option key={l}>{l}</option>)}</select><select value={newSource.quality ?? "1080p"} onChange={(e) => setNewSource({ ...newSource, quality: e.target.value })}><option>480p</option><option>720p</option><option>1080p</option></select><select value={newSource.kind} onChange={(e) => setNewSource({ ...newSource, kind: e.target.value as "external" | "file" | "hls", url: "" })}><option value="hls">HLS .m3u8 stream</option><option value="external">External video link</option><option value="file">Upload video file</option></select>{newSource.kind === "file" ? <input type="file" accept="video/*" onChange={(e) => readFile(e.target.files?.[0])} /> : <input placeholder={newSource.kind === "hls" ? "https://stream/master.m3u8" : "https://video-url"} value={newSource.url} onChange={(e) => setNewSource({ ...newSource, url: e.target.value })} />}<button className="btn-primary" onClick={addSource}>Add Source</button></div><label className="field"><span>Subtitle VTT URL optional</span><input placeholder="https://subtitles/en.vtt" onChange={(e) => setNewSource({ ...newSource, subtitles: e.target.value ? [{ label: "Default", language: "en", url: e.target.value }] : [] })} /></label><div className="source-list">{episode.sources.map((s, i) => <button key={`${s.language}-${i}`} onClick={() => update({ ...episode, sources: episode.sources.filter((_, idx) => idx !== i) })}>{s.language} - {s.quality || "Auto"} - {s.kind} - delete</button>)}</div><button className="danger" onClick={remove}>Delete Episode</button></div>;
 }
-
 
 
 
