@@ -1,7 +1,8 @@
 import { starterAnime, starterCollections, starterNews } from "./data";
 import type { AdsConfig, AdAnalytics, AiConfig, DatabaseConfig, DiscordConfig, EmailConfig, FooterLink, AppData, Session, SiteSettings, User } from "./types";
 
-const DATA_KEY = "anisaw:data";
+// Only the session pointer (user id) lives in localStorage.
+// ALL actual app data (anime / users / site settings / etc.) lives in Turso.
 const SESSION_KEY = "anisaw:session";
 const legacyAnimeIds = new Set([
   "chainsaw-man",
@@ -57,10 +58,10 @@ export const defaultAds: AdsConfig = {
   antiAdblock: false
 };
 export const defaultDatabase: DatabaseConfig = {
-  mode: "LocalStorage",
-  mongoUri: "",
-  databaseName: "",
-  collectionPrefix: "anisaw"
+  mode: "Turso",
+  tursoUrl: "",
+  tursoToken: "",
+  totalQuotaBytes: 5 * 1024 * 1024 * 1024
 };
 export const defaultEmail: EmailConfig = {
   enabled: false,
@@ -134,28 +135,68 @@ export async function seedData(): Promise<AppData> {
     const response = await fetch("/api/data", { cache: "no-store" });
     if (response.ok) {
       const serverData = await response.json() as AppData;
-      localStorage.setItem(DATA_KEY, JSON.stringify(serverData));
+      // Turso has real data. Migrate and return - do NOT overwrite.
       return migrateData(serverData);
     }
-  } catch {}
-  const found = localStorage.getItem(DATA_KEY);
-  if (found) {
-    const migrated = await migrateData(JSON.parse(found) as AppData);
-    saveData(migrated);
-    return migrated;
+    if (response.status === 404) {
+      // Turso is connected but has no appdata row yet. Safe to initialize.
+      // FIX: read turso-config.json first so we preserve the URL/token in the default data.
+      const cfgData = await readServerDbConfig();
+      const data = await createDefaultData();
+      if (cfgData.tursoUrl) data.database = { ...data.database, ...cfgData };
+      saveData(data);
+      return data;
+    }
+    // Other errors (503 Turso not connected, 500 server error, etc.):
+    // Use defaults in memory but DO NOT save. FIX: also read the server-side
+    // turso-config.json so the URL/token survive even when Turso is temporarily down.
+    console.warn(`seedData: /api/data returned ${response.status}, using in-memory defaults without saving.`);
+    const defaults = await createDefaultData();
+    const cfgData = await readServerDbConfig();
+    if (cfgData.tursoUrl) defaults.database = { ...defaults.database, ...cfgData };
+    return defaults;
+  } catch (err) {
+    // Network error (server down, etc.): same as above - don't overwrite Turso.
+    console.warn("seedData: network error fetching /api/data, using in-memory defaults without saving.", err);
+    const defaults = await createDefaultData();
+    const cfgData = await readServerDbConfig();
+    if (cfgData.tursoUrl) defaults.database = { ...defaults.database, ...cfgData };
+    return defaults;
   }
-  const data = await createDefaultData();
-  saveData(data);
-  return data;
+}
+
+// FIX: Reads Turso URL/token from the server's turso-config.json (via /api/db/config).
+// This endpoint reads the local config file, NOT from Turso, so it works even when
+// the Turso connection is down. Returns partial DatabaseConfig with whatever is saved.
+async function readServerDbConfig(): Promise<Partial<DatabaseConfig>> {
+  try {
+    const r = await fetch("/api/db/config", { cache: "no-store" });
+    if (!r.ok) return {};
+    const cfg = await r.json() as { tursoUrl?: string; tursoToken?: string; hasToken?: boolean; totalQuotaBytes?: number };
+    // NOTE: the server only returns the masked token for display. The real token is
+    // kept in turso-config.json server-side and never sent to the browser (security).
+    // We only need the URL here so the database admin UI shows it correctly on load.
+    return {
+      tursoUrl: cfg.tursoUrl || "",
+      totalQuotaBytes: cfg.totalQuotaBytes || 5 * 1024 * 1024 * 1024,
+    };
+  } catch {
+    return {};
+  }
 }
 
 async function migrateData(data: AppData): Promise<AppData> {
+  // Defensive: ensure all required arrays exist so we never crash on partial Turso data.
+  const safeAnimes = Array.isArray(data?.animes) ? data.animes : [];
+  const safeUsers = Array.isArray(data?.users) ? data.users : [];
+  const safeCollections = Array.isArray(data?.collections) ? data.collections : [];
+  const safeNews = Array.isArray(data?.news) ? data.news : starterNews;
   const migrated = {
       ...data,
-      animes: (data.animes ?? []).filter((anime) => !legacyAnimeIds.has(anime.id)),
-      collections: (data.collections ?? [])
+      animes: safeAnimes.filter((anime) => !legacyAnimeIds.has(anime.id)),
+      collections: safeCollections
         .filter((collection) => !legacyCollectionIds.has(collection.id))
-        .map((collection) => ({ ...collection, animeIds: collection.animeIds.filter((id) => !legacyAnimeIds.has(id)) })),
+        .map((collection) => ({ ...collection, animeIds: (collection.animeIds ?? []).filter((id) => !legacyAnimeIds.has(id)) })),
       settings: {
         ...defaultSettings,
         ...(data.settings ?? {}),
@@ -172,10 +213,10 @@ async function migrateData(data: AppData): Promise<AppData> {
       adLogs: data.adLogs ?? [],
       auditLogs: data.auditLogs ?? [],
       unlocks: data.unlocks ?? [],
-      news: (data.news ?? starterNews).filter((article) => !legacyNewsIds.has(article.id)),
-      users: data.users.map((user) => founderAccounts.some((founder) => founder.email === user.email.toLowerCase())
-        ? { ...user, customId: user.customId ?? user.id, bannerSize: user.bannerSize ?? "wide", emailVerified: user.emailVerified ?? true, twoFactorEnabled: user.twoFactorEnabled ?? false, role: "founder" as const, watching: user.watching.filter((id) => !legacyAnimeIds.has(id)), toWatch: user.toWatch.filter((id) => !legacyAnimeIds.has(id)), watched: user.watched.filter((id) => !legacyAnimeIds.has(id)), favorites: user.favorites ?? [], watchHistory: user.watchHistory ?? [] }
-        : { ...user, customId: user.customId ?? user.id, bannerSize: user.bannerSize, emailVerified: user.emailVerified ?? false, twoFactorEnabled: user.twoFactorEnabled ?? false, role: String(user.role) === "user" ? "free user" as const : user.role, watching: user.watching.filter((id) => !legacyAnimeIds.has(id)), toWatch: user.toWatch.filter((id) => !legacyAnimeIds.has(id)), watched: user.watched.filter((id) => !legacyAnimeIds.has(id)), favorites: user.favorites ?? [], watchHistory: user.watchHistory ?? [] })
+      news: safeNews.filter((article) => !legacyNewsIds.has(article.id)),
+      users: safeUsers.map((user) => founderAccounts.some((founder) => founder.email === user.email.toLowerCase())
+        ? { ...user, customId: user.customId ?? user.id, bannerSize: user.bannerSize ?? "wide", emailVerified: user.emailVerified ?? true, twoFactorEnabled: user.twoFactorEnabled ?? false, role: "founder" as const, watching: (user.watching ?? []).filter((id) => !legacyAnimeIds.has(id)), toWatch: (user.toWatch ?? []).filter((id) => !legacyAnimeIds.has(id)), watched: (user.watched ?? []).filter((id) => !legacyAnimeIds.has(id)), favorites: user.favorites ?? [], watchHistory: user.watchHistory ?? [] }
+        : { ...user, customId: user.customId ?? user.id, bannerSize: user.bannerSize, emailVerified: user.emailVerified ?? false, twoFactorEnabled: user.twoFactorEnabled ?? false, role: String(user.role) === "user" ? "free user" as const : user.role, watching: (user.watching ?? []).filter((id) => !legacyAnimeIds.has(id)), toWatch: (user.toWatch ?? []).filter((id) => !legacyAnimeIds.has(id)), watched: (user.watched ?? []).filter((id) => !legacyAnimeIds.has(id)), favorites: user.favorites ?? [], watchHistory: user.watchHistory ?? [] })
   };
   for (const founder of founderAccounts) {
     if (!migrated.users.some((user) => user.email.toLowerCase() === founder.email)) {
@@ -223,9 +264,14 @@ async function createDefaultData(): Promise<AppData> {
   return data;
 }
 
-export function saveData(data: AppData) {
-  localStorage.setItem(DATA_KEY, JSON.stringify(data));
-  fetch("/api/data", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).catch(() => {});
+export function saveData(data: AppData): Promise<{ ok: boolean; bytes?: number; error?: string }> {
+  // Save everything to Turso via the Node server. No localStorage data mirror.
+  // Returns a promise so callers (e.g. Ani Ai) can await and report real success/failure.
+  return fetch("/api/data", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data)
+  }).then((r) => r.json()).then((json) => json as { ok: boolean; bytes?: number; error?: string }).catch((err) => ({ ok: false, error: String(err) }));
 }
 
 export function getSession(): Session | null {

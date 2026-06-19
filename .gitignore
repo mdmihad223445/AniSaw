@@ -1,0 +1,7 @@
+node_modules/
+dist/
+database.db
+turso-config.json
+*.log
+# .env is tracked with placeholder values - fill in your credentials
+# .env

@@ -61,7 +61,20 @@ export type Anime = {
   poster: string;
   banner: string;
   synopsis: string;
+  staff?: AnimeCredit[];
+  characters?: AnimeCredit[];
   seasons: Season[];
+};
+
+export type AnimeCredit = {
+  id?: string;
+  name: string;
+  nativeName?: string;
+  role?: string;
+  image?: string;
+  description?: string;
+  siteUrl?: string;
+  priority?: number;
 };
 
 export type User = {
@@ -206,10 +219,10 @@ export type UnlockSession = {
 };
 
 export type DatabaseConfig = {
-  mode: "LocalStorage" | "MongoDB";
-  mongoUri: string;
-  databaseName: string;
-  collectionPrefix: string;
+  mode: "Turso";
+  tursoUrl: string;
+  tursoToken: string;
+  totalQuotaBytes: number;
 };
 
 export type EmailConfig = {

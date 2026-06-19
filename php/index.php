@@ -7,12 +7,12 @@ if ($path === '/api/health.php' || $path === '/api/health') {
     echo json_encode([
         'ok' => true,
         'runtime' => 'php',
-        'database' => 'localStorage in browser'
+        'database' => 'Turso (libSQL) - managed by Node server'
     ]);
     exit;
 }
 
 echo json_encode([
     'ok' => true,
-    'message' => 'Anisaw PHP backend placeholder. The current requested database is browser localStorage.'
+    'message' => 'Anisaw PHP backend placeholder. The real backend is the Node server, which talks to Turso (libSQL).'
 ]);

@@ -273,18 +273,119 @@ main { min-height: calc(100vh - var(--nav-h)); padding-top: var(--nav-h); }
 .settings-admin-link h2 { font-size: 18px; margin-bottom: 4px; }
 .settings-admin-link p, .muted { color: var(--muted); line-height: 1.5; }
 
-.anime-detail-hero { position: relative; min-height: 390px; overflow: hidden; }
-.anime-detail-bg { filter: blur(4px) brightness(.35); transform: scale(1.05); }
-.anime-detail-content { position: relative; z-index: 1; display: flex; align-items: flex-end; gap: 32px; padding: 70px 40px 34px; min-height: 390px; }
-.anime-poster-lg { width: 160px; height: 240px; aspect-ratio: 2 / 3; object-fit: cover; object-position: center; transform: none; border-radius: var(--radius); box-shadow: 0 18px 36px rgba(0,0,0,.55); }
-.anime-meta-row { display: flex; gap: 12px; align-items: center; color: var(--muted); margin: 10px 0; }
+.anime-watch-detail { background: #050505; min-height: 100vh; }
+.anime-showcase { position: relative; min-height: 520px; overflow: hidden; isolation: isolate; display: flex; align-items: flex-end; }
+.anime-detail-bg { filter: blur(12px) brightness(.30) saturate(1.15); transform: scale(1.08); }
+.anime-showcase-shade { position: absolute; inset: 0; z-index: 0; background: linear-gradient(90deg, rgba(0,0,0,.92), rgba(0,0,0,.72) 42%, rgba(0,0,0,.28)), linear-gradient(0deg, #050505 0%, rgba(5,5,5,0) 45%); }
+.anime-showcase-inner { position: relative; z-index: 1; width: 100%; display: grid; grid-template-columns: 220px minmax(0, 760px); gap: 34px; align-items: end; padding: 104px 40px 42px; }
+.anime-visual-panel { display: grid; gap: 12px; }
+.anime-poster-lg { width: 220px; height: 330px; aspect-ratio: 2 / 3; object-fit: cover; object-position: center; transform: none; border-radius: 8px; box-shadow: 0 22px 54px rgba(0,0,0,.68); background: #090909; }
+.detail-play-card { height: 50px; display: flex; align-items: center; justify-content: center; gap: 9px; background: #fff; color: #000; border-radius: 8px; font-weight: 900; }
+.detail-play-card img, .anime-detail-btns img { width: 18px; height: 18px; object-fit: contain; }
+.anime-copy-panel { max-width: 760px; }
+.anime-kicker { width: fit-content; color: #fff; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.18); border-radius: 999px; padding: 7px 11px; font-size: 12px; font-weight: 800; margin-bottom: 14px; }
+.anime-meta-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; color: var(--muted); margin: 10px 0; }
+.anime-meta-row span:not(.rating-badge) { background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.10); border-radius: 999px; padding: 5px 9px; font-size: 12px; }
 .rating-badge { background: #f5b84b; color: #000; border-radius: 5px; padding: 2px 8px; font-weight: 800; }
+.detail-chip-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 20px; }
+.detail-chip-row span { color: #ddd; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.12); border-radius: 999px; padding: 7px 10px; font-size: 12px; }
 .anime-detail-body { padding: 34px 40px; }
+.anime-tab-shell { display: grid; gap: 24px; }
+.detail-tabs { display: flex; gap: 0; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.detail-tabs button { background: transparent; color: var(--muted); border-bottom: 2px solid transparent; padding: 14px 18px; font-weight: 800; white-space: nowrap; }
+.detail-tabs button.active { color: #fff; border-bottom-color: #fff; }
+.detail-overview-grid { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 22px; align-items: start; }
+.detail-overview-grid section, .detail-overview-grid aside, .credit-section { background: rgba(255,255,255,.035); border: 1px solid var(--border); border-radius: 8px; padding: 18px; }
+.detail-overview-grid h2, .credit-section h2 { margin-bottom: 10px; }
+.detail-overview-grid p { color: #d5d5d5; line-height: 1.7; }
+.overview-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
+.overview-facts span { display: grid; gap: 4px; color: var(--muted); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+.overview-facts strong { color: #fff; }
+.credit-mini { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,.07); }
+.credit-mini img { width: 44px; height: 44px; border-radius: 8px; object-fit: cover; }
+.credit-mini span { min-width: 0; display: grid; gap: 3px; }
+.credit-mini strong, .credit-card h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.credit-mini small, .credit-card small { color: var(--muted); }
+.credit-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.credit-card { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.credit-card img { width: 100%; aspect-ratio: 1 / 1.1; object-fit: cover; background: #090909; }
+.credit-card div { display: grid; gap: 6px; padding: 12px; }
+.credit-card strong { color: #fff; font-size: 12px; }
+.credit-card p { color: var(--muted); font-size: 12px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .episode-stack { display: grid; gap: 12px; margin-bottom: 34px; }
 .episode-season { background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
 .episode-season h3, .episode-season h4 { margin-bottom: 10px; }
 .episode-row { width: 100%; display: flex; justify-content: space-between; gap: 16px; padding: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 8px; }
 .episode-row small { color: var(--muted); }
+
+.template-detail-page { background: #0a0a0a; color: #fff; }
+.anime-template-hero { position: relative; width: 100%; height: 320px; overflow: hidden; margin-top: 0; }
+.anime-template-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; animation: templateSlowZoom 20s ease-in-out infinite alternate; filter: brightness(.78); }
+.anime-template-overlay {
+  position: absolute; inset: 0;
+  background: linear-gradient(to bottom, rgba(10,10,10,.10) 0%, rgba(10,10,10,.20) 45%, #0a0a0a 100%),
+    linear-gradient(to right, rgba(10,10,10,.55), rgba(10,10,10,.08) 55%, rgba(10,10,10,.22));
+}
+.template-watch-top {
+  position: absolute; top: 80px; right: 24px; z-index: 2; display: flex; align-items: center; gap: 8px;
+  min-height: 40px; padding: 0 16px; border-radius: 6px; background: #fff; color: #000; font-size: 14px; font-weight: 800;
+  box-shadow: 0 12px 34px rgba(0,0,0,.35);
+}
+.template-watch-top img { width: 16px; height: 16px; object-fit: contain; }
+.anime-template-hero-content {
+  position: absolute; left: 24px; right: 24px; bottom: 0; z-index: 2; display: flex; align-items: flex-end; gap: 24px;
+  max-width: 1152px; margin: 0 auto; padding-bottom: 24px;
+}
+.template-poster {
+  width: 160px; height: 240px; flex: 0 0 auto; object-fit: cover; border-radius: 8px; overflow: hidden;
+  box-shadow: 0 18px 42px rgba(0,0,0,.65); margin-bottom: -40px; background: #111;
+}
+.template-title-block { flex: 1; min-width: 0; padding-bottom: 8px; }
+.template-title-block h1 { font-size: 32px; line-height: 1.12; margin-bottom: 8px; color: #fff; }
+.template-rating { display: flex; align-items: center; gap: 6px; color: #d4d4d8; font-size: 14px; margin-bottom: 16px; }
+.template-rating span { color: #a1a1aa; }
+.template-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.template-actions button {
+  min-height: 40px; padding: 0 16px; border-radius: 6px; color: #fff; background: rgba(63,63,70,.6);
+  font-size: 14px; font-weight: 800; transition: background .18s, transform .18s;
+}
+.template-actions button:hover { background: rgba(82,82,91,.8); transform: translateY(-1px); }
+.template-actions button.active { background: #22c55e; }
+.template-actions .template-collection { margin-left: auto; background: transparent; border: 1px solid #3f3f46; }
+.template-poster-spacer { height: 60px; }
+.template-content { max-width: 1152px; margin: 0 auto; padding: 0 24px 52px; }
+.template-tabs { margin-bottom: 24px; gap: 32px; border-bottom: 0; }
+.template-tabs button { position: relative; padding: 0 0 8px; font-size: 14px; color: #71717a; border: 0; background: transparent; font-weight: 800; }
+.template-tabs button:hover { color: #d4d4d8; }
+.template-tabs button.active { color: #fff; }
+.template-tabs button.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: #fff; }
+.template-tab-content { min-height: 220px; }
+.template-overview { display: flex; gap: 32px; align-items: flex-start; }
+.template-details { width: 200px; flex: 0 0 auto; }
+.template-details h3, .template-description h3, .template-special h3, .template-credit-section h3, .template-watch-tab h3 {
+  font-size: 16px; font-weight: 900; color: #fff; margin-bottom: 16px;
+}
+.template-details div { display: flex; gap: 8px; margin-bottom: 8px; font-size: 13px; line-height: 1.45; }
+.template-details span { width: 80px; flex: 0 0 auto; color: #71717a; }
+.template-details strong { color: #fff; font-weight: 500; }
+.template-description { flex: 1; min-width: 0; }
+.template-description p { color: #a1a1aa; font-size: 14px; line-height: 1.75; margin-bottom: 16px; }
+.template-special { margin-top: 32px; }
+.template-carousel { display: flex; gap: 16px; overflow-x: auto; padding-bottom: 8px; scrollbar-width: thin; }
+.template-anime-card { width: 140px; flex: 0 0 auto; display: grid; gap: 4px; text-align: left; background: transparent; color: #fff; }
+.template-anime-card img { width: 140px; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 8px; margin-bottom: 4px; background: #111; }
+.template-anime-card strong { font-size: 12px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.template-anime-card span { color: #71717a; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.template-credit-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 16px; }
+.template-credit-card { min-width: 0; display: grid; gap: 4px; text-align: center; cursor: pointer; }
+.template-credit-card img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 8px; margin-bottom: 4px; background: #111; }
+.template-credit-card strong { color: #fff; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.template-credit-card span { color: #71717a; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.template-watch-tab .episode-stack { margin-bottom: 0; }
+@keyframes templateSlowZoom {
+  from { transform: scale(1); }
+  to { transform: scale(1.05); }
+}
 
 .watch-page { padding-top: var(--nav-h); min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr) 360px; background: #050505; }
 .player-wrap { display: grid; place-items: center; min-height: calc(100vh - var(--nav-h)); background: #000; }
@@ -633,8 +734,26 @@ button.site-preview { padding: 0; color: inherit; text-align: left; cursor: poin
 .admin-sidebar button:hover, .admin-sidebar button.active { background: var(--surface); color: var(--white); border-color: var(--border); }
 .admin-editor h2, .manager h2 { margin: 22px 0 14px; }
 .admin-section-head { display: flex; justify-content: space-between; align-items: center; gap: 18px; margin-bottom: 18px; }
-.admin-section-head h2 { margin: 0 0 6px; font-size: 26px; }
+.admin-section-head h2 { margin: 0 0 6px; font-size: 26px; display: inline-flex; align-items: center; gap: 10px; }
 .admin-section-head p { color: var(--muted); line-height: 1.5; }
+
+/* Turso database status dot */
+.db-dot { position: relative; display: inline-block; width: 12px; height: 12px; vertical-align: middle; }
+.db-dot-core { position: absolute; inset: 2px; border-radius: 50%; background: #888; z-index: 2; }
+.db-dot-pulse { position: absolute; inset: 0; border-radius: 50%; z-index: 1; }
+.db-dot-ok .db-dot-core { background: #22c55e; box-shadow: 0 0 8px rgba(34, 197, 94, .8); }
+.db-dot-ok .db-dot-pulse { background: rgba(34, 197, 94, .35); animation: db-pulse 1.6s ease-out infinite; }
+.db-dot-bad .db-dot-core { background: #ef4444; box-shadow: 0 0 8px rgba(239, 68, 68, .8); }
+.db-dot-bad .db-dot-pulse { background: rgba(239, 68, 68, .35); animation: db-pulse 1.6s ease-out infinite; }
+@keyframes db-pulse { 0% { transform: scale(.7); opacity: .9; } 100% { transform: scale(2.2); opacity: 0; } }
+
+.db-status-pill { display: inline-flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 999px; background: var(--surface2); border: 1px solid var(--border); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.db-status-pill .db-dot { width: 10px; height: 10px; }
+
+/* Storage usage bar */
+.db-usage-bar { position: relative; width: 100%; height: 22px; background: var(--surface); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; margin: 14px 0 8px; }
+.db-usage-bar-fill { height: 100%; background: linear-gradient(90deg, var(--accent), #22d3ee); transition: width .35s ease; }
+.db-usage-bar-label { position: absolute; inset: 0; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.6); }
 .metric-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 22px; }
 .metric-grid div, .admin-panel {
   background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px;
@@ -746,6 +865,11 @@ button.site-preview { padding: 0; color: inherit; text-align: left; cursor: poin
 @media (max-width: 1100px) {
   .anime-grid { grid-template-columns: repeat(4, 1fr); }
   .watch-page, .watch-layout, .admin-page, .admin-anime-layout { grid-template-columns: 1fr; }
+  .anime-showcase-inner { grid-template-columns: 180px minmax(0, 1fr); }
+  .anime-poster-lg { width: 180px; height: 270px; }
+  .detail-overview-grid { grid-template-columns: 1fr; }
+  .credit-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .template-credit-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .watch-sidebar, .episode-sidebar, .filter-panel, .admin-sidebar { position: static; }
   .episode-sidebar { height: auto; max-height: none; border-left: 0; border-top: 1px solid var(--border); }
   .admin-table-row { grid-template-columns: 1fr; }
@@ -768,9 +892,28 @@ button.site-preview { padding: 0; color: inherit; text-align: left; cursor: poin
   .time-display { min-width: 80px; }
   .ctrl-btn { min-width: 34px; padding: 0 8px; }
   .quality-menu { right: auto; left: 0; }
-  .home-hero-content, .anime-detail-content { padding: 28px 16px; }
-  .anime-detail-content { align-items: flex-start; flex-direction: column; }
+  .home-hero-content { padding: 28px 16px; }
+  .anime-template-hero { height: 430px; }
+  .template-watch-top { top: 72px; right: 16px; }
+  .anime-template-hero-content { left: 16px; right: 16px; align-items: flex-start; flex-direction: column; gap: 14px; padding-bottom: 20px; }
+  .template-poster { width: 118px; height: 177px; margin-bottom: 0; }
+  .template-title-block h1 { font-size: 26px; }
+  .template-actions { gap: 8px; }
+  .template-actions button { min-height: 38px; padding: 0 12px; font-size: 12px; }
+  .template-actions .template-collection { margin-left: 0; }
+  .template-poster-spacer { height: 22px; }
+  .template-content { padding: 0 16px 42px; }
+  .template-tabs { gap: 22px; overflow-x: auto; }
+  .template-overview { flex-direction: column; gap: 24px; }
+  .template-details { width: 100%; }
+  .template-credit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .template-carousel { gap: 12px; }
+  .anime-showcase { min-height: auto; }
+  .anime-showcase-inner { grid-template-columns: 1fr; padding: 84px 16px 28px; gap: 18px; }
+  .anime-visual-panel { grid-template-columns: 120px minmax(0, 1fr); align-items: end; }
   .anime-poster-lg { width: 120px; height: 180px; }
+  .detail-play-card { height: 46px; }
+  .overview-facts, .credit-grid { grid-template-columns: 1fr; }
   .anime-grid { grid-template-columns: repeat(2, 1fr); }
   .collections-row, .collections-grid, .collections-window .collections-grid, .news-grid, .catalog-layout, .form-grid, .metric-grid, .admin-user-grid, .site-settings-grid, .you-may-like .anime-grid, .shared-collection-detail .anime-grid { grid-template-columns: 1fr; }
   .genre-check-grid, .genre-pill-grid { grid-template-columns: 1fr 1fr; }

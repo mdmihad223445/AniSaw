@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { languageOptions } from "./data";
-import type { AdsConfig, Anime, ApiPermission, AppData, Episode, EpisodeSource, LanguageOption, NewsArticle, Part, Season, SiteSettings, User, UserRole, AuditAction } from "./types";
+import type { AdsConfig, Anime, AnimeCredit, ApiPermission, AppData, Episode, EpisodeSource, LanguageOption, NewsArticle, Part, Season, SiteSettings, User, UserRole, AuditAction } from "./types";
 import { getSession, gravatar, makeId, saveData, seedData, setSession, sha256 } from "./storage";
 
 type Page = "home" | "catalog" | "news" | "collections" | "collectionView" | "profile" | "settings" | "anime" | "watch" | "article" | "admin" | "terms" | "sitemap" | "error";
@@ -26,6 +26,8 @@ const blankAnime = (): Anime => ({
   poster: "",
   banner: "",
   synopsis: "",
+  staff: [],
+  characters: [],
   seasons: []
 });
 
@@ -45,6 +47,8 @@ type AniListMedia = {
   tags?: { name: string }[];
   averageScore?: number;
   studios?: { nodes?: { name: string }[] };
+  staff?: { edges?: { role?: string; node?: { id?: number; name?: { full?: string; native?: string }; image?: { large?: string }; description?: string; siteUrl?: string } }[] };
+  characters?: { edges?: { role?: string; node?: { id?: number; name?: { full?: string; native?: string }; image?: { large?: string }; description?: string; siteUrl?: string }; voiceActors?: { name?: { full?: string }; image?: { large?: string } }[] }[] };
   isAdult?: boolean;
 };
 
@@ -53,7 +57,53 @@ type AniListPageResult = {
   media: AniListMedia[];
 };
 
-const stripHtml = (text = "") => text.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").trim();
+const stripHtml = (text?: string | null) => String(text || "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").trim();
+const compactDescription = (text?: string | null) => stripHtml(text).replace(/\s+/g, " ").slice(0, 220);
+const creditKey = (credit: AnimeCredit) => credit.id || `${credit.name}:${credit.role || ""}`;
+const normalizedCreditName = (value?: string | null) => String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const creditPriority = (credit: AnimeCredit) => {
+  const role = String(credit.role || "").toLowerCase();
+  const name = normalizedCreditName(credit.name);
+  const creatorNameBoost = /\b(eiichirou|eiichiro|oda|gege|akutami|tite|kubo|masashi|kishimoto|hajime|isayama|akira|toriyama)\b/.test(name) ? -250000 : 0;
+  // No-image penalty is now small (within same role bucket) so credits without images still
+  // appear in their role section instead of being buried below all other roles.
+  const noImagePenalty = credit.image ? 0 : 1000;
+  const base = role.includes("main")
+    || role.includes("original creator")
+    || role.includes("original character design")
+    || role.includes("creator")
+    || role.includes("original work")
+    || role.includes("story")
+    || role.includes("writer")
+    || role.includes("writing")
+    || role.includes("mangaka")
+    || role.includes("author")
+    ? 0
+    : role.includes("director") || role.includes("series composition") || role.includes("script") || role.includes("screenplay")
+      ? 1
+      : role.includes("supporting")
+        ? 2
+        : 3;
+  return base * 1000000 + noImagePenalty + creatorNameBoost - (credit.priority || 0);
+};
+const dedupeCredits = (credits: AnimeCredit[]) => {
+  const seen = new Set<string>();
+  return credits.filter((credit) => {
+    if (!credit.name) return false;
+    const key = `${normalizedCreditName(credit.name)}:${String(credit.role || "").toLowerCase().replace(/\s+/g, " ").trim()}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).sort((a, b) => creditPriority(a) - creditPriority(b) || a.name.localeCompare(b.name));
+};
+const formatMalName = (name?: string | null) => String(name || "").replace(/^(.+),\s*(.+)$/u, "$1 $2").trim();
+const animeTitleKey = (title?: string | null) => slugify(String(title || "").replace(/\b(tv|movie|ova|ona|special)\b/gi, ""));
+const animeKeys = (anime: Anime) => Array.from(new Set([
+  anime.anilistId ? `anilist:${anime.anilistId}` : "",
+  anime.malId ? `mal:${anime.malId}` : "",
+  anime.title ? `title:${animeTitleKey(anime.title)}` : "",
+  anime.title && anime.year ? `titleyear:${animeTitleKey(anime.title)}:${anime.year}` : ""
+].filter(Boolean)));
 const validUsername = (value: string) => /^[a-z._]+$/.test(value);
 const generateUserId = () => `u_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
 const fallbackImage = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='720' viewBox='0 0 480 720'%3E%3Crect width='480' height='720' fill='%23090909'/%3E%3Cpath d='M144 392h192L276 300l-44 58-28-36z' fill='%23222222'/%3E%3Ccircle cx='202' cy='270' r='26' fill='%23333333'/%3E%3Ctext x='240' y='460' text-anchor='middle' fill='%23777777' font-family='Arial' font-size='28' font-weight='700'%3EAniSaw%3C/text%3E%3C/svg%3E";
@@ -69,6 +119,27 @@ function animeFromAniList(media: AniListMedia): Anime {
   const genres = media.isAdult
     ? Array.from(new Set([...(media.genres?.length ? media.genres : ["Drama"]), "Hentai"]))
     : media.genres?.length ? media.genres : ["Action"];
+  const staff = dedupeCredits((media.staff?.edges ?? []).map((edge) => ({
+    id: edge.node?.id ? `anilist-staff-${edge.node.id}` : undefined,
+    name: edge.node?.name?.full || "",
+    nativeName: edge.node?.name?.native || "",
+    role: edge.role || "Staff",
+    image: edge.node?.image?.large || "",
+    description: compactDescription(edge.node?.description),
+    siteUrl: edge.node?.siteUrl || ""
+  })));
+  const characters = dedupeCredits((media.characters?.edges ?? []).map((edge) => {
+    const voiceActor = edge.voiceActors?.[0];
+    return {
+      id: edge.node?.id ? `anilist-character-${edge.node.id}` : undefined,
+      name: edge.node?.name?.full || "",
+      nativeName: edge.node?.name?.native || "",
+      role: [edge.role, voiceActor?.name?.full ? `VA: ${voiceActor.name.full}` : ""].filter(Boolean).join(" - ") || "Character",
+      image: edge.node?.image?.large || "",
+      description: compactDescription(edge.node?.description),
+      siteUrl: edge.node?.siteUrl || ""
+    };
+  }));
   return {
     ...blankAnime(),
     id: `anilist-${media.id}`,
@@ -87,7 +158,9 @@ function animeFromAniList(media: AniListMedia): Anime {
     status: media.status || "Unknown",
     poster: media.coverImage?.extraLarge || media.coverImage?.large || "",
     banner: media.bannerImage || media.coverImage?.extraLarge || "",
-    synopsis: stripHtml(media.description)
+    synopsis: stripHtml(media.description),
+    staff,
+    characters
   };
 }
 
@@ -133,6 +206,9 @@ const genreAliases = new Map([
   ["science fiction", "Sci-Fi"],
   ["sci fi", "Sci-Fi"],
   ["scifi", "Sci-Fi"],
+  ["rom com", "Romance,Comedy"],
+  ["romcom", "Romance,Comedy"],
+  ["romantic comedy", "Romance,Comedy"],
   ["healing", "Iyashikei"],
   ["iyashikei", "Iyashikei"],
   ["harem reverse harem", "Harem"],
@@ -172,7 +248,7 @@ const roleIcon = (role: UserRole) => {
 };
 
 const elevatedRoyalRoles = new Set<UserRole>(["founder", "co-founder", "owner"]);
-const slugify = (value: string) => value.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const slugify = (value: string) => String(value || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const animeSlug = (anime: Anime) => slugify(anime.title || anime.id) || anime.id;
 const animeMatchesSlug = (anime: Anime, value: string) => {
   const decoded = decodeURIComponent(value);
@@ -516,9 +592,9 @@ export default function App() {
   const currentUser = useMemo(() => data?.users.find((u) => u.id === sessionUserId) ?? null, [data, sessionUserId]);
   const isAdmin = canUseAdmin(currentUser?.role);
 
-  function commit(next: AppData) {
+  function commit(next: AppData): Promise<{ ok: boolean; bytes?: number; error?: string }> {
     setData(next);
-    saveData(next);
+    return saveData(next);
   }
 
   function go(next: Page, id = "") {
@@ -923,9 +999,39 @@ function Settings({ user, emailConfig, isAdmin, updateUser, go, logout, setMessa
 }
 
 function AnimeDetail({ anime, related, go, addUserList, saveToCollection, startWatch }: { anime: Anime; related: Anime[]; go: (p: Page, id?: string) => void; addUserList: (k: "watching" | "toWatch" | "watched", id: string) => void; saveToCollection: (animeId: string) => void; startWatch: (episodeId: string) => void }) {
+  const [tab, setTab] = useState<"overview" | "staff" | "characters">("overview");
+  const [watched, setWatched] = useState(false);
   const firstEpisode = anime.seasons.flatMap((s) => s.parts).flatMap((p) => p.episodes)[0];
+  const totalEpisodes = anime.seasons.flatMap((s) => s.parts).flatMap((p) => p.episodes).length;
   const genreText = (anime.genres?.length ? anime.genres : [anime.genre]).join(", ");
-  return <div><section className="anime-detail-hero"><div className="anime-detail-bg" style={{ backgroundImage: `url(${anime.banner || anime.poster})` }} /><div className="anime-detail-content"><img className="anime-poster-lg" src={anime.poster} alt={anime.title} /><div><h1>{anime.title}</h1><div className="anime-meta-row"><span>{anime.year}</span>{anime.studio && <span>{anime.studio}</span>}<span>{genreText}</span><span className="rating-badge">{anime.rating}</span></div><p>{anime.synopsis}</p><div className="anime-detail-btns"><button className="btn-primary" disabled={!firstEpisode} onClick={() => firstEpisode && startWatch(firstEpisode.id)}>Watch</button><button className="btn-outline" onClick={() => saveToCollection(anime.id)}>Save to Collection</button><button className="btn-ghost" onClick={() => addUserList("toWatch", anime.id)}>To Watch</button></div></div></div></section><section className="anime-detail-body"><h2 className="section-label">Episodes</h2><EpisodeList anime={anime} startWatch={startWatch} /><h2 className="section-label">More {genreText} Anime</h2><div className="anime-grid">{related.map((a) => <AnimeCard key={a.id} anime={a} go={go} />)}</div></section></div>;
+  const staff = anime.staff ?? [];
+  const characters = anime.characters ?? [];
+  const detailRows = [
+    ["Type", anime.format],
+    ["Episodes", String(totalEpisodes || 0)],
+    ["Genres", genreText],
+    ["Aired", String(anime.seasonYear || anime.year)],
+    ["Status", anime.status],
+    ["Season", anime.season || "-"],
+    ["Studios", anime.studio || "Unknown"],
+    ["Rating", String(anime.rating)],
+    ["Duration", totalEpisodes ? "Episode length varies" : "-"]
+  ];
+  return <div className="anime-watch-detail template-detail-page"><section className="anime-template-hero"><FastImage className="anime-template-bg" src={anime.banner || anime.poster} alt="" eager /><div className="anime-template-overlay" /><button className="template-watch-top" disabled={!firstEpisode} onClick={() => firstEpisode && startWatch(firstEpisode.id)}><img src={iconUrls.play} alt="" />Watch</button><div className="anime-template-hero-content"><FastImage className="template-poster" src={anime.poster} alt={anime.title} eager /><div className="template-title-block"><h1>{anime.title}</h1><div className="template-rating"><span>★</span><strong>{anime.rating}</strong></div><div className="template-actions"><button onClick={() => addUserList("watching", anime.id)}>Watching</button><button onClick={() => addUserList("toWatch", anime.id)}>To Watch</button><button className={watched ? "active" : ""} onClick={() => { setWatched(!watched); addUserList("watched", anime.id); }}>Watched</button><button className="template-collection" onClick={() => saveToCollection(anime.id)}>Add to Collection</button></div></div></div></section><div className="template-poster-spacer" /><section className="template-content"><div className="detail-tabs template-tabs">{(["overview", "characters", "staff"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "characters" ? "Characters" : item[0].toUpperCase() + item.slice(1)}</button>)}</div><div className="template-tab-content">{tab === "overview" && <div className="template-overview"><aside className="template-details"><h3>Details</h3>{detailRows.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</aside><section className="template-description"><h3>Description</h3>{(anime.synopsis || "No description has been added yet.").split(/\n\s*\n/).map((paragraph, index) => <p key={index}>{paragraph}</p>)}</section></div>}{tab === "characters" && <TemplateCreditGrid title="Characters" items={characters} empty="No characters synced yet. Use AniList or MAL sync in Admin." />}{tab === "staff" && <TemplateCreditGrid title="Staff" items={staff} empty="No staff synced yet. Use AniList or MAL sync in Admin." />}</div><section className="template-special"><h3>Special For You</h3><div className="template-carousel">{related.map((a) => <button key={a.id} className="template-anime-card" onClick={() => go("anime", a.id)}><FastImage src={a.poster} alt={a.title} /><strong>{a.title}</strong><span>{a.year} - {(a.genres?.[0] || a.genre)}</span></button>)}</div></section></section></div>;
+}
+
+function CreditMini({ credit }: { credit: AnimeCredit }) {
+  return <div className="credit-mini"><FastImage src={credit.image || fallbackImage} alt={credit.name} /><span><strong>{credit.name}</strong><small>{credit.role || credit.nativeName || "Credit"}</small></span></div>;
+}
+
+function CreditGrid({ title, items, empty }: { title: string; items: AnimeCredit[]; empty: string }) {
+  if (!items.length) return <section className="credit-section"><h2>{title}</h2><p className="muted">{empty}</p></section>;
+  return <section className="credit-section"><h2>{title}</h2><div className="credit-grid">{items.map((credit) => <article className="credit-card" key={creditKey(credit)}><FastImage src={credit.image || fallbackImage} alt={credit.name} /><div><h3>{credit.name}</h3>{credit.nativeName && <small>{credit.nativeName}</small>}<strong>{credit.role || "Credit"}</strong>{credit.description && <p>{credit.description}</p>}</div></article>)}</div></section>;
+}
+
+function TemplateCreditGrid({ title, items, empty }: { title: string; items: AnimeCredit[]; empty: string }) {
+  if (!items.length) return <section className="template-credit-section"><h3>{title}</h3><p className="muted">{empty}</p></section>;
+  return <section className="template-credit-section"><h3>{title}</h3><div className="template-credit-grid">{items.map((credit) => <article className="template-credit-card" key={creditKey(credit)}><FastImage src={credit.image || fallbackImage} alt={credit.name} /><strong>{credit.name}</strong><span>{credit.role || credit.nativeName || "Credit"}</span></article>)}</div></section>;
 }
 
 function EpisodeList({ anime, startWatch }: { anime: Anime; startWatch: (episodeId: string) => void }) {
@@ -1261,7 +1367,7 @@ function AuthModal({ mode, users, emailConfig, close, switchMode, login, signup 
     const error = await login(email, password);
     if (error) setLocalError(error);
   };
-  return <div className="modal-overlay"><div className="modal auth-modal"><button className="modal-close" onClick={close}>x</button><h2>{mode === "login" ? "Log In" : "Create Account"}</h2>{localError && <div className={localError.includes("sent") ? "inline-status success" : "inline-status error"}>{localError}</div>}<label className="field"><span>Email</span><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>{mode === "signup" && <><label className="field"><span>Username</span><input value={username} onChange={(e) => setUsername(e.target.value.toLowerCase())} placeholder="lowercase_letters.only" /></label><label className="field"><span>Full name / nickname</span><input value={fullName} onChange={(e) => setFullName(e.target.value)} /></label></>}<label className="field"><span>Password</span><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>{otpMode && <><label className="field"><span>{useTwoFactor ? "2FA code" : "Email code"}</span><input value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 digit code" /></label>{needsTwoFactor && <button className="btn-ghost" onClick={() => { setUseTwoFactor(!useTwoFactor); setOtp(""); }}>{useTwoFactor ? "Use email verification" : "Try another way: Use 2 Factor Authentication"}</button>}</>}<button className="btn-primary full" onClick={submit}>{otpMode ? "Verify" : mode === "login" ? "Log In" : "Sign Up"}</button><button className="btn-ghost" onClick={switchMode}>{mode === "login" ? "Need an account?" : "Already have an account?"}</button></div></div>;
+  return <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) close(); }}><div className="modal auth-modal"><button className="modal-close" onClick={close}>x</button><h2>{mode === "login" ? "Log In" : "Create Account"}</h2>{localError && <div className={localError.includes("sent") ? "inline-status success" : "inline-status error"}>{localError}</div>}<label className="field"><span>Email</span><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>{mode === "signup" && <><label className="field"><span>Username</span><input value={username} onChange={(e) => setUsername(e.target.value.toLowerCase())} placeholder="lowercase_letters.only" /></label><label className="field"><span>Full name / nickname</span><input value={fullName} onChange={(e) => setFullName(e.target.value)} /></label></>}<label className="field"><span>Password</span><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>{otpMode && <><label className="field"><span>{useTwoFactor ? "2FA code" : "Email code"}</span><input value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 digit code" /></label>{needsTwoFactor && <button className="btn-ghost" onClick={() => { setUseTwoFactor(!useTwoFactor); setOtp(""); }}>{useTwoFactor ? "Use email verification" : "Try another way: Use 2 Factor Authentication"}</button>}</>}<button className="btn-primary full" onClick={submit}>{otpMode ? "Verify" : mode === "login" ? "Log In" : "Sign Up"}</button><button className="btn-ghost" onClick={switchMode}>{mode === "login" ? "Need an account?" : "Already have an account?"}</button></div></div>;
 }
 
 function ImageCropModal({ src, aspect, onDone, onClose }: { src: string; aspect: number; onDone: (url: string) => void; onClose: () => void }) {
@@ -1296,7 +1402,7 @@ function ImageCropModal({ src, aspect, onDone, onClose }: { src: string; aspect:
     };
     img.src = src;
   };
-  return <div className="modal-overlay"><div className="modal crop-modal"><button className="modal-close" onClick={onClose}>x</button><h2>Crop image</h2>{isGif && <p className="muted">GIF animation stays perfect if you use original. Cropping converts it to a still PNG.</p>}<div className="crop-frame" style={{ aspectRatio: String(aspect) }}><img src={src} alt="" style={{ transform: `translate(${50 - x}%, ${50 - y}%) scale(${zoom})` }} /></div><label className="field"><span>Zoom</span><input type="range" min="1" max="3" step="0.05" value={zoom} onChange={(e) => setZoom(Number(e.target.value))} /></label><label className="field"><span>Horizontal</span><input type="range" min="0" max="100" value={x} onChange={(e) => setX(Number(e.target.value))} /></label><label className="field"><span>Vertical</span><input type="range" min="0" max="100" value={y} onChange={(e) => setY(Number(e.target.value))} /></label><div className="admin-actions"><button className="btn-primary" onClick={save}>Use Cropped Image</button><button className="btn-outline" onClick={() => { onDone(src); onClose(); }}>Use Original Quality</button></div></div></div>;
+  return <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}><div className="modal crop-modal"><button className="modal-close" onClick={onClose}>x</button><h2>Crop image</h2>{isGif && <p className="muted">GIF animation stays perfect if you use original. Cropping converts it to a still PNG.</p>}<div className="crop-frame" style={{ aspectRatio: String(aspect) }}><img src={src} alt="" style={{ transform: `translate(${50 - x}%, ${50 - y}%) scale(${zoom})` }} /></div><label className="field"><span>Zoom</span><input type="range" min="1" max="3" step="0.05" value={zoom} onChange={(e) => setZoom(Number(e.target.value))} /></label><label className="field"><span>Horizontal</span><input type="range" min="0" max="100" value={x} onChange={(e) => setX(Number(e.target.value))} /></label><label className="field"><span>Vertical</span><input type="range" min="0" max="100" value={y} onChange={(e) => setY(Number(e.target.value))} /></label><div className="admin-actions"><button className="btn-primary" onClick={save}>Use Cropped Image</button><button className="btn-outline" onClick={() => { onDone(src); onClose(); }}>Use Original Quality</button></div></div></div>;
 }
 
 function CropUpload({ label, aspect = 16 / 9, onDone }: { label: string; aspect?: number; onDone: (url: string) => void }) {
@@ -1313,7 +1419,7 @@ function CropUpload({ label, aspect = 16 / 9, onDone }: { label: string; aspect?
 function CollectionModal({ data, commit, close }: { data: AppData; commit: (d: AppData) => void; close: () => void }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  return <div className="modal-overlay"><div className="modal"><button className="modal-close" onClick={close}>x</button><h2>Create Playlist</h2><label className="field"><span>Title</span><input value={title} onChange={(e) => setTitle(e.target.value)} /></label><label className="field"><span>Description</span><textarea value={description} onChange={(e) => setDescription(e.target.value)} /></label><button className="btn-primary full" onClick={() => { if (!title.trim()) return; commit({ ...data, collections: [...data.collections, { id: makeId("collection"), title, description, animeIds: [] }] }); close(); }}>Create Playlist</button></div></div>;
+  return <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) close(); }}><div className="modal"><button className="modal-close" onClick={close}>x</button><h2>Create Playlist</h2><label className="field"><span>Title</span><input value={title} onChange={(e) => setTitle(e.target.value)} /></label><label className="field"><span>Description</span><textarea value={description} onChange={(e) => setDescription(e.target.value)} /></label><button className="btn-primary full" onClick={() => { if (!title.trim()) return; commit({ ...data, collections: [...data.collections, { id: makeId("collection"), title, description, animeIds: [] }] }); close(); }}>Create Playlist</button></div></div>;
 }
 
 function SaveToCollectionModal({ data, animeId, commit, close, setMessage }: { data: AppData; animeId: string; commit: (d: AppData) => void; close: () => void; setMessage: (v: string) => void }) {
@@ -1338,7 +1444,7 @@ function SaveToCollectionModal({ data, animeId, commit, close, setMessage }: { d
     setTitle("");
     setDescription("");
   };
-  return <div className="modal-overlay"><div className="modal"><button className="modal-close" onClick={close}>x</button><h2>Save to Collection</h2>{anime && <div className="save-anime-preview"><img src={anime.poster} alt="" /><span>{anime.title}</span></div>}{data.collections.length > 0 ? <div className="collection-save-list">{data.collections.map((collection) => <button key={collection.id} className={collection.animeIds.includes(animeId) ? "active-pill" : ""} onClick={() => saveToExisting(collection.id)}>{collection.title}<small>{collection.animeIds.includes(animeId) ? "Saved - click to remove" : "Click to add"}</small></button>)}</div> : <p className="muted">No playlist yet. Create one first.</p>}<h3 className="modal-subtitle">{data.collections.length ? "New Playlist" : "Create Playlist"}</h3><label className="field"><span>Title</span><input value={title} onChange={(e) => setTitle(e.target.value)} /></label><label className="field"><span>Description</span><textarea value={description} onChange={(e) => setDescription(e.target.value)} /></label><button className="btn-primary full" onClick={createAndSave}>Create and Save</button></div></div>;
+  return <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) close(); }}><div className="modal"><button className="modal-close" onClick={close}>x</button><h2>Save to Collection</h2>{anime && <div className="save-anime-preview"><img src={anime.poster} alt="" /><span>{anime.title}</span></div>}{data.collections.length > 0 ? <div className="collection-save-list">{data.collections.map((collection) => <button key={collection.id} className={collection.animeIds.includes(animeId) ? "active-pill" : ""} onClick={() => saveToExisting(collection.id)}>{collection.title}<small>{collection.animeIds.includes(animeId) ? "Saved - click to remove" : "Click to add"}</small></button>)}</div> : <p className="muted">No playlist yet. Create one first.</p>}<h3 className="modal-subtitle">{data.collections.length ? "New Playlist" : "Create Playlist"}</h3><label className="field"><span>Title</span><input value={title} onChange={(e) => setTitle(e.target.value)} /></label><label className="field"><span>Description</span><textarea value={description} onChange={(e) => setDescription(e.target.value)} /></label><button className="btn-primary full" onClick={createAndSave}>Create and Save</button></div></div>;
 }
 
 function Gate() {
@@ -1427,7 +1533,7 @@ function Admin({ data, commit, currentUser, allowed, setMessage }: { data: AppDa
     openAdminTab("add");
   };
   const visibleAnime = data.animes.filter((anime) => anime.title.toLowerCase().includes(searchAnime.toLowerCase()) || anime.genre.toLowerCase().includes(searchAnime.toLowerCase()));
-  return <div className="admin-page"><aside className="admin-sidebar"><h1>Admin</h1><small>Secret owner console</small><button className={tab === "dashboard" ? "active" : ""} onClick={() => openAdminTab("dashboard")}>Dashboard</button><button className={tab === "users" ? "active" : ""} onClick={() => openAdminTab("users")}>Users</button><button className={tab === "anime" ? "active" : ""} onClick={() => openAdminTab("anime")}>Anime List</button><button className={tab === "add" ? "active" : ""} onClick={makeNewAnime}>Add Anime</button><button className={tab === "news" ? "active" : ""} onClick={() => openAdminTab("news")}>News</button><button className={tab === "hero" ? "active" : ""} onClick={() => openAdminTab("hero")}>Hero Banner</button><button className={tab === "ads" ? "active" : ""} onClick={() => openAdminTab("ads")}>Ads</button><button className={tab === "database" ? "active" : ""} onClick={() => openAdminTab("database")}>Database</button><button className={tab === "discord" ? "active" : ""} onClick={() => openAdminTab("discord")}>Discord Bot</button><button className={tab === "email" ? "active" : ""} onClick={() => openAdminTab("email")}>Email</button>{canManageApis(currentUser?.role) && <button className={tab === "api" ? "active" : ""} onClick={() => openAdminTab("api")}>API Keys</button>}<button className={tab === "footer" ? "active" : ""} onClick={() => openAdminTab("footer")}>Footer</button><button className={tab === "termsAdmin" ? "active" : ""} onClick={() => openAdminTab("termsAdmin")}>Terms</button><button className={tab === "aniAi" ? "active" : ""} onClick={() => openAdminTab("aniAi")}>Ani Ai</button><button className={tab === "site" ? "active" : ""} onClick={() => openAdminTab("site")}>Site Settings</button><button className={tab === "audit" ? "active" : ""} onClick={() => openAdminTab("audit")}>Audit Logs</button></aside><section className="admin-editor">{tab === "dashboard" && <AdminDashboard data={data} />}{tab === "users" && <UsersAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "site" && <SiteSettingsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Site Settings", "Updated site settings"))} setMessage={setMessage} />}{tab === "footer" && <FooterAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Footer", "Updated footer settings"))} setMessage={setMessage} />}{tab === "termsAdmin" && <TermsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Terms", "Updated terms page"))} setMessage={setMessage} />}{tab === "aniAi" && <AniAiAdmin data={data} commit={commit} currentUser={currentUser} setMessage={setMessage} />}{tab === "ads" && <AdsAdmin data={data} commit={(next) => { commit(withAudit(next, currentUser, "settings:edit", "Ads", "Updated ad settings")); setMessage("Saved changes successfully."); }} />}{tab === "database" && <DatabaseAdmin data={data} commit={(next) => { commit(withAudit(next, currentUser, "settings:edit", "Database", "Updated database settings")); setMessage("Saved changes successfully."); }} />}{tab === "discord" && <DiscordAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "discord:edit", "Discord Bot", "Updated Discord bot settings"))} />}{tab === "email" && <EmailAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "email:edit", "Email", "Updated email settings"))} setMessage={setMessage} />}{tab === "api" && <ApiAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "news" && <NewsAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "hero" && <HeroBannerAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Hero Banner", "Updated hero banner"))} setMessage={setMessage} />}{tab === "audit" && <AuditLogsAdmin data={data} />}{tab === "anime" && <><div className="admin-section-head"><div><h2>Anime List</h2><p>Search, edit, or delete titles.</p></div><button className="btn-primary" onClick={makeNewAnime}>Add Anime</button></div><label className="field"><span>Search anime</span><input value={searchAnime} onChange={(e) => setSearchAnime(e.target.value)} placeholder="Title or genre" /></label><div className="admin-anime-layout"><div className="admin-anime-list">{visibleAnime.map((a) => <button key={a.id} className={a.id === draft.id ? "active" : ""} onClick={() => setSelectedId(a.id)}><img src={a.poster} alt="" /><span><strong>{a.title}</strong><small>{(a.genres?.length ? a.genres : [a.genre]).join(", ")} - {a.seasons.length} season(s)</small></span></button>)}</div><div><AnimeForm draft={draft} setDraft={setDraft} /><div className="admin-actions"><button className="btn-primary" onClick={saveAnime}>Save Changes</button><button className="danger" onClick={() => delAnime()}>Delete Anime</button></div><SeasonManager anime={draft} setAnime={setDraft} /></div></div></>}{tab === "add" && <><div className="admin-section-head"><div><h2>Add Anime</h2><p>Use AniList ID for metadata sync, then add streams/seasons as needed.</p></div></div><AnimeForm draft={draft} setDraft={setDraft} /><div className="admin-actions"><button className="btn-primary" onClick={saveAnime}>Create Anime</button><button className="btn-outline" onClick={makeNewAnime}>Clear Form</button></div><SeasonManager anime={draft} setAnime={setDraft} /></>}</section></div>;
+  return <div className="admin-page"><aside className="admin-sidebar"><h1>Admin</h1><small>Secret owner console</small><button className={tab === "dashboard" ? "active" : ""} onClick={() => openAdminTab("dashboard")}>Dashboard</button><button className={tab === "users" ? "active" : ""} onClick={() => openAdminTab("users")}>Users</button><button className={tab === "anime" ? "active" : ""} onClick={() => openAdminTab("anime")}>Anime List</button><button className={tab === "add" ? "active" : ""} onClick={makeNewAnime}>Add Anime</button><button className={tab === "news" ? "active" : ""} onClick={() => openAdminTab("news")}>News</button><button className={tab === "hero" ? "active" : ""} onClick={() => openAdminTab("hero")}>Hero Banner</button><button className={tab === "ads" ? "active" : ""} onClick={() => openAdminTab("ads")}>Ads</button><button className={tab === "database" ? "active" : ""} onClick={() => openAdminTab("database")}>Database</button><button className={tab === "discord" ? "active" : ""} onClick={() => openAdminTab("discord")}>Discord Bot</button><button className={tab === "email" ? "active" : ""} onClick={() => openAdminTab("email")}>Email</button>{canManageApis(currentUser?.role) && <button className={tab === "api" ? "active" : ""} onClick={() => openAdminTab("api")}>API Keys</button>}<button className={tab === "footer" ? "active" : ""} onClick={() => openAdminTab("footer")}>Footer</button><button className={tab === "termsAdmin" ? "active" : ""} onClick={() => openAdminTab("termsAdmin")}>Terms</button><button className={tab === "aniAi" ? "active" : ""} onClick={() => openAdminTab("aniAi")}>Ani Ai</button><button className={tab === "site" ? "active" : ""} onClick={() => openAdminTab("site")}>Site Settings</button><button className={tab === "audit" ? "active" : ""} onClick={() => openAdminTab("audit")}>Audit Logs</button></aside><section className="admin-editor">{tab === "dashboard" && <AdminDashboard data={data} />}{tab === "users" && <UsersAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "site" && <SiteSettingsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Site Settings", "Updated site settings"))} setMessage={setMessage} />}{tab === "footer" && <FooterAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Footer", "Updated footer settings"))} setMessage={setMessage} />}{tab === "termsAdmin" && <TermsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Terms", "Updated terms page"))} setMessage={setMessage} />}{tab === "aniAi" && <AniAiAdmin data={data} commit={commit} currentUser={currentUser} setMessage={setMessage} />}{tab === "ads" && <AdsAdmin data={data} commit={(next) => { void commit(withAudit(next, currentUser, "settings:edit", "Ads", "Updated ad settings")); setMessage("Saved changes successfully."); }} />}{tab === "database" && <DatabaseAdmin data={data} commit={(next) => { void commit(withAudit(next, currentUser, "settings:edit", "Database", "Updated database settings")); setMessage("Saved changes successfully."); }} />}{tab === "discord" && <DiscordAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "discord:edit", "Discord Bot", "Updated Discord bot settings"))} />}{tab === "email" && <EmailAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "email:edit", "Email", "Updated email settings"))} setMessage={setMessage} />}{tab === "api" && <ApiAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "news" && <NewsAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "hero" && <HeroBannerAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Hero Banner", "Updated hero banner"))} setMessage={setMessage} />}{tab === "audit" && <AuditLogsAdmin data={data} />}{tab === "anime" && <><div className="admin-section-head"><div><h2>Anime List</h2><p>Search, edit, or delete titles.</p></div><button className="btn-primary" onClick={makeNewAnime}>Add Anime</button></div><label className="field"><span>Search anime</span><input value={searchAnime} onChange={(e) => setSearchAnime(e.target.value)} placeholder="Title or genre" /></label><div className="admin-anime-layout"><div className="admin-anime-list">{visibleAnime.map((a) => <button key={a.id} className={a.id === draft.id ? "active" : ""} onClick={() => setSelectedId(a.id)}><img src={a.poster} alt="" /><span><strong>{a.title}</strong><small>{(a.genres?.length ? a.genres : [a.genre]).join(", ")} - {a.seasons.length} season(s)</small></span></button>)}</div><div><AnimeForm draft={draft} setDraft={setDraft} /><div className="admin-actions"><button className="btn-primary" onClick={saveAnime}>Save Changes</button><button className="danger" onClick={() => delAnime()}>Delete Anime</button></div><SeasonManager anime={draft} setAnime={setDraft} /></div></div></>}{tab === "add" && <><div className="admin-section-head"><div><h2>Add Anime</h2><p>Use AniList ID for metadata sync, then add streams/seasons as needed.</p></div></div><AnimeForm draft={draft} setDraft={setDraft} /><div className="admin-actions"><button className="btn-primary" onClick={saveAnime}>Create Anime</button><button className="btn-outline" onClick={makeNewAnime}>Clear Form</button></div><SeasonManager anime={draft} setAnime={setDraft} /></>}</section></div>;
 }
 
 function SiteSettingsAdmin({ data, commit, setMessage }: { data: AppData; commit: (d: AppData) => void; setMessage: (v: string) => void }) {
@@ -1497,12 +1603,14 @@ function NewsAdmin({ data, commit, currentUser }: { data: AppData; commit: (d: A
 }
 
 function AdminDashboard({ data }: { data: AppData }) {
+  const { stats } = useDbStats(3000);
   const totalEpisodes = data.animes.flatMap((a) => a.seasons).flatMap((s) => s.parts).flatMap((p) => p.episodes).length;
   const totalSources = data.animes.flatMap((a) => a.seasons).flatMap((s) => s.parts).flatMap((p) => p.episodes).flatMap((e) => e.sources).length;
   const admins = data.users.filter((u) => roleRank[u.role] >= roleRank.admin).length;
   const airing = data.animes.filter((a) => a.status.toLowerCase().includes("air")).length;
   const mostWatched = [...data.animes].sort((a, b) => data.users.flatMap((u) => u.watchHistory).filter((h) => h.animeId === b.id).length - data.users.flatMap((u) => u.watchHistory).filter((h) => h.animeId === a.id).length)[0];
-  return <div><div className="admin-section-head"><div><h2>Dashboard</h2><p>Analyze users, anime, ads, revenue, watch activity, and upload coverage.</p></div></div><div className="metric-grid"><div><strong>{data.users.length}</strong><span>All Users</span></div><div><strong>{admins}</strong><span>Admins+</span></div><div><strong>{data.animes.length}</strong><span>Total Anime</span></div><div><strong>{airing}</strong><span>Airing Titles</span></div><div><strong>{totalEpisodes}</strong><span>Episodes</span></div><div><strong>{totalSources}</strong><span>Video Sources</span></div><div><strong>{data.adAnalytics.rewardedCompletions}</strong><span>Ad Completions</span></div><div><strong>${data.adAnalytics.revenueEstimate.toFixed(2)}</strong><span>Ad Revenue</span></div><div><strong>{mostWatched?.title ?? "None"}</strong><span>Most Watched</span></div></div><div className="admin-table"><h3>Recent Anime</h3>{data.animes.slice(0, 6).map((a) => <div className="admin-table-row" key={a.id}><span>{a.title}</span><small>{a.genre}</small><small>{a.rating}</small></div>)}</div></div>;
+  const fmt = (v: number) => v && v > 0 ? `${(v / 1024 / 1024).toFixed(2)} MB` : "0 MB";
+  return <div><div className="admin-section-head"><div><h2>Dashboard</h2><p>Analyze users, anime, ads, revenue, watch activity, and database storage.</p></div><div className="db-status-pill"><DbStatusDot connected={Boolean(stats?.connected)} label={stats?.connected ? `Connected - ${stats.latencyMs ?? 0}ms` : (stats?.error || "Not connected")} /><span>{stats?.connected ? `Turso Connected (${stats.latencyMs ?? 0}ms)` : "Turso Disconnected"}</span></div></div><div className="metric-grid"><div><strong>{data.users.length}</strong><span>All Users</span></div><div><strong>{admins}</strong><span>Admins+</span></div><div><strong>{data.animes.length}</strong><span>Total Anime</span></div><div><strong>{airing}</strong><span>Airing Titles</span></div><div><strong>{totalEpisodes}</strong><span>Episodes</span></div><div><strong>{totalSources}</strong><span>Video Sources</span></div><div><strong>{data.adAnalytics.rewardedCompletions}</strong><span>Ad Completions</span></div><div><strong>${data.adAnalytics.revenueEstimate.toFixed(2)}</strong><span>Ad Revenue</span></div><div><strong>{mostWatched?.title ?? "None"}</strong><span>Most Watched</span></div><div><strong>{fmt(stats?.usedBytes ?? 0)}</strong><span>DB Used</span></div><div><strong>{fmt(stats?.availableBytes ?? 0)}</strong><span>DB Available</span></div><div><strong>{fmt(stats?.totalBytes ?? 0)}</strong><span>DB Total</span></div></div><div className="admin-table"><h3>Recent Anime</h3>{data.animes.slice(0, 6).map((a) => <div className="admin-table-row" key={a.id}><span>{a.title}</span><small>{a.genre}</small><small>{a.rating}</small></div>)}</div></div>;
 }
 
 function AuditLogsAdmin({ data }: { data: AppData }) {
@@ -1523,17 +1631,84 @@ function AdsAdmin({ data, commit }: { data: AppData; commit: (d: AppData) => voi
   return <div><div className="admin-section-head"><div><h2>Ads</h2><p>Rewarded video ads use per-episode unlock mode for free users only.</p></div><button className="btn-outline" onClick={() => alert("Test rewarded ad callback completed.")}>Test Ad</button></div><div className="site-settings-grid"><section className="admin-panel"><label className="field"><span>Enable ads globally</span><select value={String(draft.enabled)} onChange={(e) => setDraft({ ...draft, enabled: e.target.value === "true" })}><option value="false">Disabled</option><option value="true">Enabled</option></select></label><label className="field"><span>Ad provider</span><select value={draft.provider} onChange={(e) => setDraft({ ...draft, provider: e.target.value as AdsConfig["provider"] })}>{adProviders.map((provider) => <option key={provider}>{provider}</option>)}</select></label><label className="field"><span>Provider script</span><textarea value={draft.providerScript} onChange={(e) => setDraft({ ...draft, providerScript: e.target.value })} /></label><label className="field"><span>Rewarded ad unit ID</span><input value={draft.rewardedUnitId} onChange={(e) => setDraft({ ...draft, rewardedUnitId: e.target.value })} /></label><label className="field"><span>Ads required before episode unlock</span><input type="number" min="1" max="1" value={draft.adsBeforeEpisode} onChange={(e) => setDraft({ ...draft, adsBeforeEpisode: Number(e.target.value) })} /></label><label className="field"><span>Anti-adblock</span><select value={String(draft.antiAdblock)} onChange={(e) => setDraft({ ...draft, antiAdblock: e.target.value === "true" })}><option value="false">Disabled</option><option value="true">Enabled</option></select></label><button className="btn-primary full" onClick={() => commit({ ...data, ads: draft })}>Save Ads</button></section><section className="admin-panel"><h3>Analytics</h3><div className="metric-grid"><div><strong>{data.adAnalytics.totalViews}</strong><span>Total Views</span></div><div><strong>{data.adAnalytics.rewardedCompletions}</strong><span>Completions</span></div><div><strong>{data.adAnalytics.failedCompletions}</strong><span>Failed</span></div><div><strong>${data.adAnalytics.revenueEstimate.toFixed(2)}</strong><span>Revenue</span></div><div><strong>{data.adAnalytics.rpm}</strong><span>RPM</span></div></div></section></div></div>;
 }
 
-function DatabaseAdmin({ data, commit }: { data: AppData; commit: (d: AppData) => void }) {
-  const [draft, setDraft] = useState(data.database);
-  const [storageEstimate, setStorageEstimate] = useState<{ usage?: number; quota?: number }>({});
+type DbStats = {
+  connected: boolean;
+  error?: string | null;
+  latencyMs?: number | null;
+  usedBytes: number;
+  totalBytes: number;
+  availableBytes: number;
+  animeBytes: number;
+  userBytes: number;
+  siteBytes: number;
+  animeCount: number;
+  userCount: number;
+  episodeCount: number;
+  sourceCount: number;
+  collectionCount: number;
+  newsCount: number;
+  updatedAt: string | null;
+};
+
+function useDbStats(pollMs = 2000) {
+  const [stats, setStats] = useState<DbStats | null>(null);
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
-    navigator.storage?.estimate?.().then((estimate) => setStorageEstimate({ usage: estimate.usage, quota: estimate.quota })).catch(() => undefined);
-  }, [data]);
-  const bytes = (value: unknown) => new Blob([JSON.stringify(value)]).size;
-  const fmt = (value: number) => value > 1024 * 1024 ? `${(value / 1024 / 1024).toFixed(2)} MB` : `${(value / 1024).toFixed(1)} KB`;
-  const episodeCount = data.animes.flatMap((anime) => anime.seasons).flatMap((season) => season.parts).flatMap((part) => part.episodes).length;
-  const sourceCount = data.animes.flatMap((anime) => anime.seasons).flatMap((season) => season.parts).flatMap((part) => part.episodes).flatMap((episode) => episode.sources).length;
-  const totalBytes = bytes(data);
+    let alive = true;
+    const tick = async () => {
+      try {
+        const res = await fetch("/api/db/stats", { cache: "no-store" });
+        if (res.ok) {
+          const json = await res.json() as DbStats;
+          if (alive) { setStats(json); setLoading(false); }
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    };
+    tick();
+    const id = setInterval(tick, pollMs);
+    return () => { alive = false; clearInterval(id); };
+  }, [pollMs]);
+  return { stats, loading };
+}
+
+function DbStatusDot({ connected, label }: { connected: boolean; label?: string }) {
+  return <span className={`db-dot ${connected ? "db-dot-ok" : "db-dot-bad"}`} title={label || (connected ? "Connected to Turso" : "Not connected")}>
+    <span className="db-dot-pulse" />
+    <span className="db-dot-core" />
+  </span>;
+}
+
+// Turso plan -> storage quota in bytes (per https://turso.tech/pricing)
+// Free = 5 GB total, Developer = 9 GB, Scaler = 24 GB, Pro = 50 GB
+const TURSO_PLANS = [
+  { id: "free",      label: "Free",      quotaBytes: 5  * 1024 * 1024 * 1024 },
+  { id: "developer", label: "Developer", quotaBytes: 9  * 1024 * 1024 * 1024 },
+  { id: "scaler",    label: "Scaler",    quotaBytes: 24 * 1024 * 1024 * 1024 },
+  { id: "pro",       label: "Pro",       quotaBytes: 50 * 1024 * 1024 * 1024 }
+] as const;
+
+function planIdFromQuota(quotaBytes: number): string {
+  const match = TURSO_PLANS.find((p) => p.quotaBytes === quotaBytes);
+  if (match) return match.id;
+  // Legacy custom value (e.g. old 1 GB default) -> show as custom
+  return "custom";
+}
+
+function DatabaseAdmin({ data, commit }: { data: AppData; commit: (d: AppData) => void }) {
+  const { stats } = useDbStats(2000);
+  const [draft, setDraft] = useState(data.database);
+  const [serverCfg, setServerCfg] = useState<{ tursoUrl: string; hasToken: boolean; tursoTokenMasked: string; totalQuotaBytes: number } | null>(null);
+  const [tokenInput, setTokenInput] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [planId, setPlanId] = useState<string>(planIdFromQuota(data.database.totalQuotaBytes));
+  // Always show sizes in MB (rounded to 2 decimals). No KB, no GB.
+  const fmtMb = (value: number) => {
+    if (!value || value <= 0) return "0 MB";
+    return `${(value / 1024 / 1024).toFixed(2)} MB`;
+  };
   const download = (name: string, value: unknown) => {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
@@ -1546,7 +1721,132 @@ function DatabaseAdmin({ data, commit }: { data: AppData; commit: (d: AppData) =
     reader.onload = () => commit({ ...data, [key]: JSON.parse(String(reader.result)) });
     reader.readAsText(file);
   };
-  return <div><div className="admin-section-head"><div><h2>Database</h2><p>Import/export data and configure LocalStorage, database.db, or MongoDB connection details.</p></div></div><section className="admin-panel"><h3>Storage Usage</h3><div className="metric-grid"><div><strong>{fmt(totalBytes)}</strong><span>Data used</span></div><div><strong>{storageEstimate.quota ? fmt(storageEstimate.quota - (storageEstimate.usage ?? 0)) : "Unknown"}</strong><span>Available data</span></div><div><strong>{fmt(bytes(data.animes))}</strong><span>Anime data</span></div><div><strong>{fmt(bytes(data.users))}</strong><span>User data</span></div><div><strong>{fmt(bytes(data.collections))}</strong><span>Collection data</span></div><div><strong>{data.animes.length}</strong><span>Animes</span></div><div><strong>{episodeCount}</strong><span>Episodes</span></div><div><strong>{sourceCount}</strong><span>Video sources</span></div><div><strong>{data.users.length}</strong><span>Accounts</span></div></div><p className="muted">When the Node server is running, LocalStorage is mirrored into database.db so all accounts load the same anime data.</p></section><div className="site-settings-grid"><section className="admin-panel"><h3>Import / Export</h3><button className="btn-outline full" onClick={() => download("animes.json", data.animes)}>Export Animes</button><label className="field"><span>Import animes data</span><input type="file" accept="application/json" onChange={(e) => importJson(e.target.files?.[0], "animes")} /></label><button className="btn-outline full" onClick={() => download("users.json", data.users)}>Export Users</button><label className="field"><span>Import users data</span><input type="file" accept="application/json" onChange={(e) => importJson(e.target.files?.[0], "users")} /></label></section><section className="admin-panel"><h3>Database Setup</h3><label className="field"><span>Storage mode</span><select value={draft.mode} onChange={(e) => setDraft({ ...draft, mode: e.target.value as "LocalStorage" | "MongoDB" })}><option>LocalStorage</option><option>MongoDB</option></select></label>{draft.mode === "MongoDB" && <><label className="field"><span>Mongo URI</span><input value={draft.mongoUri} onChange={(e) => setDraft({ ...draft, mongoUri: e.target.value })} /></label><label className="field"><span>Database name</span><input value={draft.databaseName} onChange={(e) => setDraft({ ...draft, databaseName: e.target.value })} /></label><label className="field"><span>Collection prefix</span><input value={draft.collectionPrefix} onChange={(e) => setDraft({ ...draft, collectionPrefix: e.target.value })} /></label></>}<button className="btn-primary full" onClick={() => commit({ ...data, database: draft })}>Save Database Setup</button></section></div></div>;
+  const onPlanChange = (id: string) => {
+    setPlanId(id);
+    const plan = TURSO_PLANS.find((p) => p.id === id);
+    if (plan) setDraft((prev) => ({ ...prev, totalQuotaBytes: plan.quotaBytes }));
+  };
+  const refreshServerCfg = () => {
+    fetch("/api/db/config", { cache: "no-store" }).then((r) => r.json()).then((cfg) => {
+      setServerCfg(cfg);
+      setDraft((prev) => ({
+        ...prev,
+        // FIX: Only pull tursoUrl from server if prev is empty, so typing in the
+        // field doesn't get overwritten by a stale server value mid-edit.
+        tursoUrl: prev.tursoUrl || cfg.tursoUrl || "",
+        totalQuotaBytes: cfg.totalQuotaBytes || prev.totalQuotaBytes
+      }));
+      setPlanId(planIdFromQuota(cfg.totalQuotaBytes || data.database.totalQuotaBytes));
+    }).catch(() => undefined);
+  };
+  // FIX: Only update draft from external data changes when the incoming value is
+  // actually populated - prevents watchHistory/episode commits from wiping the URL
+  // the user typed in the field before they hit Save.
+  useEffect(() => {
+    setDraft((prev) => ({
+      ...prev,
+      // Only overwrite if the new value is non-empty or we have nothing yet
+      tursoUrl: data.database.tursoUrl || prev.tursoUrl,
+      tursoToken: data.database.tursoToken || prev.tursoToken,
+      totalQuotaBytes: data.database.totalQuotaBytes || prev.totalQuotaBytes,
+      mode: data.database.mode || prev.mode,
+    }));
+  }, [data.database]);
+  useEffect(() => { refreshServerCfg(); }, []);
+  const saveAndTest = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await fetch("/api/db/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tursoUrl: draft.tursoUrl,
+          tursoToken: tokenInput || undefined,
+          totalQuotaBytes: draft.totalQuotaBytes
+        })
+      });
+      const json = await res.json() as { ok: boolean; connected: boolean; error?: string; latencyMs?: number };
+      setTestResult({ ok: json.connected, message: json.connected ? `Connected (${json.latencyMs ?? 0}ms)` : (json.error || "Connection failed") });
+      commit({ ...data, database: { ...draft, tursoToken: tokenInput || draft.tursoToken } });
+      setTokenInput("");
+      // Re-fetch server config so hasToken/masked token placeholder updates immediately.
+      refreshServerCfg();
+    } catch (err: any) {
+      setTestResult({ ok: false, message: err?.message || "Save failed" });
+    } finally {
+      setTesting(false);
+    }
+  };
+  const usedPct = stats && stats.totalBytes > 0 ? Math.min(100, (stats.usedBytes / stats.totalBytes) * 100) : 0;
+  return <div>
+    <div className="admin-section-head">
+      <div>
+        <h2>Database <DbStatusDot connected={Boolean(stats?.connected)} label={stats?.connected ? `Connected - ${stats.latencyMs ?? 0}ms` : (stats?.error || "Not connected")} /></h2>
+        <p>Turso (libSQL) is the only storage backend. LocalStorage, MongoDB, and database.db have been removed. All user, anime, and site data is saved in Turso.</p>
+      </div>
+      <div className="db-status-pill">
+        <DbStatusDot connected={Boolean(stats?.connected)} />
+        <span>{stats?.connected ? "Connected" : "Disconnected"}</span>
+      </div>
+    </div>
+
+    <section className="admin-panel">
+      <h3>Storage Usage</h3>
+      <div className="metric-grid">
+        <div><strong>{fmtMb(stats?.usedBytes ?? 0)}</strong><span>Used data</span></div>
+        <div><strong>{fmtMb(stats?.availableBytes ?? 0)}</strong><span>Available data</span></div>
+        <div><strong>{fmtMb(stats?.totalBytes ?? 0)}</strong><span>Total data</span></div>
+        <div><strong>{fmtMb(stats?.animeBytes ?? 0)}</strong><span>Anime data</span></div>
+        <div><strong>{fmtMb(stats?.userBytes ?? 0)}</strong><span>User data</span></div>
+        <div><strong>{fmtMb(stats?.siteBytes ?? 0)}</strong><span>Site data</span></div>
+        <div><strong>{stats?.animeCount ?? 0}</strong><span>Animes</span></div>
+        <div><strong>{stats?.episodeCount ?? 0}</strong><span>Episodes</span></div>
+        <div><strong>{stats?.sourceCount ?? 0}</strong><span>Video sources</span></div>
+        <div><strong>{stats?.collectionCount ?? 0}</strong><span>Collections</span></div>
+        <div><strong>{stats?.userCount ?? 0}</strong><span>Accounts</span></div>
+        <div><strong>{stats?.newsCount ?? 0}</strong><span>News articles</span></div>
+      </div>
+      <div className="db-usage-bar">
+        <div className="db-usage-bar-fill" style={{ width: `${usedPct}%` }} />
+        <span className="db-usage-bar-label">{usedPct.toFixed(2)}% used</span>
+      </div>
+      {!stats?.connected && stats?.error && <p className="muted" style={{ color: "var(--danger)" }}>{stats.error}</p>}
+    </section>
+
+    <div className="site-settings-grid">
+      <section className="admin-panel">
+        <h3>Turso Connection</h3>
+        <label className="field">
+          <span>Turso database URL</span>
+          <input value={draft.tursoUrl} onChange={(e) => setDraft({ ...draft, tursoUrl: e.target.value })} placeholder="libsql://your-db.turso.io" />
+        </label>
+        <label className="field">
+          <span>Turso auth token {serverCfg?.hasToken ? <em style={{ color: "var(--accent)" }}>(saved on server: {serverCfg.tursoTokenMasked})</em> : <em style={{ color: "var(--danger)" }}>(not set)</em>}</span>
+          <input type="password" value={tokenInput} onChange={(e) => setTokenInput(e.target.value)} placeholder={serverCfg?.hasToken ? "Token saved - leave blank to keep, or paste new to replace" : "Paste your Turso auth token"} />
+        </label>
+        <label className="field">
+          <span>Turso plan</span>
+          <select value={planId} onChange={(e) => onPlanChange(e.target.value)}>
+            {TURSO_PLANS.map((p) => <option key={p.id} value={p.id}>{p.label} - {(p.quotaBytes / 1024 / 1024 / 1024).toFixed(0)} GB total</option>)}
+            {planId === "custom" && <option value="custom">Custom</option>}
+          </select>
+          <small className="muted">Quota auto-set from plan: <strong>{fmtMb(draft.totalQuotaBytes)}</strong>. Available data on the dashboard updates from this.</small>
+        </label>
+        <button className="btn-primary full" disabled={testing} onClick={saveAndTest}>
+          {testing ? "Saving and testing..." : "Save and Test Connection"}
+        </button>
+        {testResult && <p className="muted" style={{ color: testResult.ok ? "var(--accent)" : "var(--danger)" }}>{testResult.ok ? "✓ " : "✗ "}{testResult.message}</p>}
+      </section>
+      <section className="admin-panel">
+        <h3>Import / Export</h3>
+        <button className="btn-outline full" onClick={() => download("animes.json", data.animes)}>Export Animes</button>
+        <label className="field"><span>Import animes data</span><input type="file" accept="application/json" onChange={(e) => importJson(e.target.files?.[0], "animes")} /></label>
+        <button className="btn-outline full" onClick={() => download("users.json", data.users)}>Export Users</button>
+        <label className="field"><span>Import users data</span><input type="file" accept="application/json" onChange={(e) => importJson(e.target.files?.[0], "users")} /></label>
+      </section>
+    </div>
+  </div>;
 }
 
 function DiscordAdmin({ data, commit }: { data: AppData; commit: (d: AppData) => void }) {
@@ -1604,7 +1904,13 @@ function TermsAdmin({ data, commit, setMessage }: { data: AppData; commit: (d: A
 
 type AiChatMessage = { role: "user" | "assistant"; content: string };
 
-function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: AppData; commit: (d: AppData) => void; currentUser: User | null; setMessage: (v: string) => void }) {
+function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: AppData; commit: (d: AppData) => Promise<{ ok: boolean; bytes?: number; error?: string }> | void; currentUser: User | null; setMessage: (v: string) => void }) {
+  // Normalize commit to always return a Promise so we can await save results.
+  const safeCommit = (next: AppData): Promise<{ ok: boolean; bytes?: number; error?: string }> => {
+    const result = commit(next);
+    if (result && typeof (result as any).then === "function") return result as Promise<{ ok: boolean; bytes?: number; error?: string }>;
+    return Promise.resolve({ ok: true });
+  };
   const [draft, setDraft] = useState(data.ai);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1623,49 +1929,63 @@ function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: AppData; 
     const rest = seconds % 60;
     return `${minutes} minute${minutes === 1 ? "" : "s"} ${rest} second${rest === 1 ? "" : "s"}`;
   };
-  const normalizeGenre = (value: string) => {
-    const cleaned = value.toLowerCase().replace(/[()/-]/g, " ").replace(/\s+/g, " ").trim();
+  const normalizeGenre = (value?: string | null) => {
+    const cleaned = String(value || "").toLowerCase().replace(/[()/-]/g, " ").replace(/\s+/g, " ").trim();
     return genreAliases.get(cleaned) ?? allGenreOptions.find((genre) => genre.toLowerCase() === cleaned) ?? "";
   };
-  const parseRequestedGenre = (command: string) => {
-    const lower = command.toLowerCase();
-    return allGenreOptions.find((genre) => lower.includes(genre.toLowerCase())) || [...genreAliases.entries()].find(([alias]) => lower.includes(alias))?.[1] || "";
+  const parseRequestedGenres = (command: string) => {
+    const lower = command.toLowerCase().replace(/\+/g, " ");
+    const found = new Set<string>();
+    for (const [alias, target] of genreAliases.entries()) {
+      if (lower.includes(alias)) target.split(",").forEach((item) => found.add(item));
+    }
+    for (const genre of allGenreOptions) {
+      if (lower.includes(genre.toLowerCase())) found.add(genre);
+    }
+    return [...found];
   };
   const dedupeAnime = (items: Anime[]) => {
     const seen = new Set<string>();
     return items.filter((anime) => {
-      const key = anime.anilistId ? `anilist:${anime.anilistId}` : anime.malId ? `mal:${anime.malId}` : `title:${slugify(anime.title)}:${anime.year}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
+      const keys = animeKeys(anime);
+      if (keys.some((key) => seen.has(key))) return false;
+      keys.forEach((key) => seen.add(key));
       return true;
     });
   };
   const mergeAnime = (incoming: Anime[]) => {
     const byKey = new Map<string, Anime>();
     for (const anime of data.animes) {
-      byKey.set(anime.anilistId ? `anilist:${anime.anilistId}` : anime.malId ? `mal:${anime.malId}` : `title:${slugify(anime.title)}:${anime.year}`, anime);
+      animeKeys(anime).forEach((key) => byKey.set(key, anime));
     }
     const fresh: Anime[] = [];
     const updated: Anime[] = [];
+    const changed = new Map<string, Anime>();
     for (const anime of dedupeAnime(incoming)) {
-      const key = anime.anilistId ? `anilist:${anime.anilistId}` : anime.malId ? `mal:${anime.malId}` : `title:${slugify(anime.title)}:${anime.year}`;
-      const existing = byKey.get(key);
+      const keys = animeKeys(anime);
+      const existing = keys.map((key) => byKey.get(key)).find(Boolean);
       if (existing) {
-        byKey.set(key, { ...existing, ...anime, seasons: existing.seasons });
+        const merged = { ...existing, ...anime, seasons: existing.seasons, staff: anime.staff?.length ? anime.staff : existing.staff, characters: anime.characters?.length ? anime.characters : existing.characters };
+        keys.forEach((key) => byKey.set(key, merged));
+        animeKeys(existing).forEach((key) => byKey.set(key, merged));
+        changed.set(existing.id, merged);
         updated.push(anime);
       } else {
         fresh.push(anime);
-        byKey.set(key, anime);
+        keys.forEach((key) => byKey.set(key, anime));
       }
     }
-    const existingKeys = new Set(data.animes.map((anime) => anime.anilistId ? `anilist:${anime.anilistId}` : anime.malId ? `mal:${anime.malId}` : `title:${slugify(anime.title)}:${anime.year}`));
-    return { animes: [...fresh, ...data.animes.map((anime) => byKey.get(anime.anilistId ? `anilist:${anime.anilistId}` : anime.malId ? `mal:${anime.malId}` : `title:${slugify(anime.title)}:${anime.year}`) ?? anime)], fresh: fresh.length, updated: updated.filter((anime) => existingKeys.has(anime.anilistId ? `anilist:${anime.anilistId}` : anime.malId ? `mal:${anime.malId}` : `title:${slugify(anime.title)}:${anime.year}`)).length };
+    const collapsedExisting = dedupeAnime(data.animes.map((anime) => changed.get(anime.id) ?? anime));
+    return { animes: [...fresh, ...collapsedExisting], fresh: fresh.length, updated: updated.filter((anime) => animeKeys(anime).some((key) => byKey.has(key))).length, duplicatesRemoved: data.animes.length - collapsedExisting.length };
   };
   const fetchAniListPage = async (page = 1, perPage = 50, genre = ""): Promise<AniListPageResult> => {
-    const query = `query($page:Int,$perPage:Int,$genre:[String],$isAdult:Boolean){Page(page:$page,perPage:$perPage){pageInfo{total currentPage lastPage hasNextPage}media(type:ANIME,genre_in:$genre,isAdult:$isAdult,sort:POPULARITY_DESC){id idMal format season seasonYear status isAdult title{english romaji native} description coverImage{large extraLarge} bannerImage genres tags{name} averageScore studios(isMain:true){nodes{name}}}}}`;
+    const query = `query($page:Int,$perPage:Int,$genre:[String],$isAdult:Boolean){Page(page:$page,perPage:$perPage){pageInfo{total currentPage lastPage hasNextPage}media(type:ANIME,genre_in:$genre,isAdult:$isAdult,sort:POPULARITY_DESC){id idMal format season seasonYear startDate{year} status isAdult title{english romaji native} description coverImage{large extraLarge} bannerImage genres tags{name} averageScore studios(isMain:true){nodes{name}} staff(page:1,perPage:50,sort:RELEVANCE){edges{role node{id name{full native} image{large} description siteUrl}}} characters(page:1,perPage:50,sort:[ROLE,RELEVANCE,ID]){edges{role node{id name{full native} image{large} description siteUrl} voiceActors(language:JAPANESE,sort:RELEVANCE){name{full} image{large}}}}}}}`;
     const variables = { page, perPage, genre: genre && genre !== "Hentai" ? [genre] : undefined, isAdult: genre === "Hentai" ? true : undefined };
-    const response = await fetch("https://graphql.anilist.co", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables }) });
-    if (!response.ok) throw new Error("AniList import failed.");
+    let response = await fetch("/api/anilist", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables }) }).catch(() => null);
+    if (!response?.ok) {
+      response = await fetch("https://graphql.anilist.co", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables }) });
+    }
+    if (!response.ok) throw new Error(`AniList import failed (${response.status}).`);
     const json = await response.json();
     return json.data.Page as AniListPageResult;
   };
@@ -1681,17 +2001,141 @@ function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: AppData; 
     throw new Error("AniList import failed.");
   };
   const fetchAniListOne = async (id: string) => {
-    const query = `query($id:Int){Media(id:$id,type:ANIME){id idMal format season seasonYear status isAdult title{english romaji native} description coverImage{large extraLarge} bannerImage genres tags{name} averageScore studios(isMain:true){nodes{name}}}}`;
-    const response = await fetch("https://graphql.anilist.co", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { id: Number(id) } }) });
-    if (!response.ok) throw new Error("AniList fetch failed.");
+    const query = `query($id:Int){Media(id:$id,type:ANIME){id idMal format season seasonYear startDate{year} status isAdult title{english romaji native} description coverImage{large extraLarge} bannerImage genres tags{name} averageScore studios(isMain:true){nodes{name}} staff(page:1,perPage:50,sort:RELEVANCE){edges{role node{id name{full native} image{large} description siteUrl}}} characters(page:1,perPage:50,sort:[ROLE,RELEVANCE,ID]){edges{role node{id name{full native} image{large} description siteUrl} voiceActors(language:JAPANESE,sort:RELEVANCE){name{full} image{large}}}}}}`;
+    const variables = { id: Number(id) };
+    let response = await fetch("/api/anilist", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables }) }).catch(() => null);
+    if (!response?.ok) {
+      response = await fetch("https://graphql.anilist.co", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables }) });
+    }
+    if (!response.ok) throw new Error(`AniList fetch failed (${response.status}).`);
     return (await response.json()).data.Media as AniListMedia;
+  };
+  const fetchAniListSearch = async (search: string) => {
+    const query = `query($search:String){Page(page:1,perPage:1){media(type:ANIME,search:$search,sort:SEARCH_MATCH){id}}}`;
+    let response = await fetch("/api/anilist", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { search } }) }).catch(() => null);
+    if (!response?.ok) response = await fetch("https://graphql.anilist.co", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { search } }) });
+    if (!response.ok) throw new Error(`AniList search failed (${response.status}).`);
+    return (await response.json()).data?.Page?.media?.[0]?.id as number | undefined;
+  };
+  const fetchJikanSearch = async (search: string) => {
+    const params = { q: search, page: "1", limit: "1", sfw: "false", order_by: "popularity", sort: "asc" };
+    let response = await fetch("/api/jikan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: "/anime", params }) }).catch(() => null);
+    if (!response?.ok) response = await fetch(`https://api.jikan.moe/v4/anime?${new URLSearchParams(params).toString()}`);
+    if (!response.ok) throw new Error(`MAL search failed (${response.status}).`);
+    return (await response.json()).data?.[0] as any | undefined;
+  };
+  const fetchFullAniListCredits = async (id: string) => {
+    const query = `query($id:Int,$page:Int,$perPage:Int){Media(id:$id,type:ANIME){staff(page:$page,perPage:$perPage,sort:RELEVANCE){pageInfo{hasNextPage}edges{role node{id name{full native} image{large} description siteUrl}}}characters(page:$page,perPage:$perPage,sort:[ROLE,RELEVANCE,ID]){pageInfo{hasNextPage}edges{role node{id name{full native} image{large} description siteUrl}voiceActors(language:JAPANESE,sort:RELEVANCE){name{full} image{large}}}}}}`;
+    const staff: AnimeCredit[] = [];
+    const characters: AnimeCredit[] = [];
+    const perPage = 50;
+    // Page cap raised from 40 to 200 (= 10,000 staff + 10,000 characters) so we never truncate.
+    for (let page = 1; page <= 200; page++) {
+      let response = await fetch("/api/anilist", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { id: Number(id), page, perPage } }) }).catch(() => null);
+      if (!response?.ok) response = await fetch("https://graphql.anilist.co", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { id: Number(id), page, perPage } }) });
+      if (!response.ok) break;
+      const media = (await response.json()).data?.Media;
+      staff.push(...((media?.staff?.edges ?? []).map((edge: any) => ({
+        id: edge.node?.id ? `anilist-staff-${edge.node.id}` : undefined,
+        name: edge.node?.name?.full || "",
+        nativeName: edge.node?.name?.native || "",
+        role: edge.role || "Staff",
+        image: edge.node?.image?.large || "",
+        description: compactDescription(edge.node?.description),
+        siteUrl: edge.node?.siteUrl || ""
+      }))));
+      characters.push(...((media?.characters?.edges ?? []).map((edge: any) => {
+        const voiceActor = edge.voiceActors?.[0];
+        return {
+          id: edge.node?.id ? `anilist-character-${edge.node.id}` : undefined,
+          name: edge.node?.name?.full || "",
+          nativeName: edge.node?.name?.native || "",
+          role: [edge.role, voiceActor?.name?.full ? `VA: ${voiceActor.name.full}` : ""].filter(Boolean).join(" - ") || "Character",
+          image: edge.node?.image?.large || "",
+          description: compactDescription(edge.node?.description),
+          siteUrl: edge.node?.siteUrl || ""
+        };
+      })));
+      if (!media?.staff?.pageInfo?.hasNextPage && !media?.characters?.pageInfo?.hasNextPage) break;
+      await sleep(80);
+    }
+    return { staff: dedupeCredits(staff), characters: dedupeCredits(characters) };
+  };
+  const fetchFullMalCredits = async (malId: string) => {
+    const fetchJikanPath = async (path: string) => {
+      const response = await fetch("/api/jikan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }) });
+      if (!response.ok) throw new Error("MAL credit sync failed.");
+      return response.json();
+    };
+    const [characterJson, staffJson] = await Promise.all([
+      fetchJikanPath(`/anime/${Number(malId)}/characters`).catch(() => ({ data: [] })),
+      fetchJikanPath(`/anime/${Number(malId)}/staff`).catch(() => ({ data: [] }))
+    ]);
+    const characters = dedupeCredits((characterJson.data ?? []).map((entry: any) => {
+      const voiceActor = entry.voice_actors?.find((actor: any) => actor.language === "Japanese")?.person ?? entry.voice_actors?.[0]?.person;
+      return {
+        id: entry.character?.mal_id ? `mal-character-${entry.character.mal_id}` : undefined,
+        name: formatMalName(entry.character?.name),
+        role: [entry.role, voiceActor?.name ? `VA: ${formatMalName(voiceActor.name)}` : ""].filter(Boolean).join(" - ") || "Character",
+        image: entry.character?.images?.jpg?.image_url || "",
+        siteUrl: entry.character?.url || "",
+        priority: Number(entry.favorites || 0)
+      };
+    }));
+    const staff = dedupeCredits((staffJson.data ?? []).flatMap((entry: any) => (entry.positions?.length ? entry.positions : ["Staff"]).map((position: string) => ({
+      id: entry.person?.mal_id ? `mal-staff-${entry.person.mal_id}-${position}` : undefined,
+      name: formatMalName(entry.person?.name),
+      role: position,
+      image: entry.person?.images?.jpg?.image_url || "",
+      siteUrl: entry.person?.url || ""
+    }))));
+    return { staff, characters };
+  };
+  const enrichAniListAnime = async (anime: Anime) => {
+    if (!anime.anilistId) return anime;
+    const credits = await fetchFullAniListCredits(anime.anilistId).catch(() => ({ staff: anime.staff ?? [], characters: anime.characters ?? [] }));
+    const malCredits = anime.malId ? await fetchFullMalCredits(anime.malId).catch(() => null) : null;
+    const combinedStaff = dedupeCredits([...(credits.staff ?? []), ...(malCredits?.staff ?? [])]);
+    return {
+      ...anime,
+      staff: combinedStaff.length ? combinedStaff : anime.staff,
+      characters: malCredits?.characters.length ? malCredits.characters : credits.characters.length ? credits.characters : anime.characters
+    };
+  };
+  // Batch-enrich an array of anime with full staff/character credits from AniList + MAL.
+  // Processes `concurrency` anime at a time so we don't hammer AniList's rate limit.
+  const enrichAnimeBatch = async (animes: Anime[], concurrency = 3, onProgress?: (done: number, total: number) => void) => {
+    const queue = [...animes];
+    const out: Anime[] = [];
+    let done = 0;
+    const total = queue.length;
+    const worker = async () => {
+      while (queue.length) {
+        const anime = queue.shift();
+        if (!anime) return;
+        try {
+          const enriched = await enrichAniListAnime(anime);
+          out.push(enriched);
+        } catch {
+          out.push(anime);
+        }
+        done++;
+        onProgress?.(done, total);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, total) }, worker));
+    return out;
   };
   const fetchJikanPage = async (page = 1, limit = 25, genre = "") => {
     const genreId: Record<string, number> = { Action: 1, Adventure: 2, Comedy: 4, Drama: 8, Fantasy: 10, Horror: 14, Mystery: 7, Romance: 22, "Sci-Fi": 24, Sports: 30, Supernatural: 37, Thriller: 41, Hentai: 12 };
     const params = new URLSearchParams({ page: String(page), limit: String(limit), sfw: "false", order_by: "popularity", sort: "asc" });
     if (genre && genreId[genre]) params.set("genres", String(genreId[genre]));
-    const response = await fetch(`https://api.jikan.moe/v4/anime?${params.toString()}`);
-    if (!response.ok) throw new Error("MAL/Jikan import failed.");
+    const paramObject = Object.fromEntries(params.entries());
+    let response = await fetch("/api/jikan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ params: paramObject }) }).catch(() => null);
+    if (!response?.ok) {
+      response = await fetch(`https://api.jikan.moe/v4/anime?${params.toString()}`);
+    }
+    if (!response.ok) throw new Error(`MAL/Jikan import failed (${response.status}).`);
     return await response.json() as { pagination?: { last_visible_page?: number; has_next_page?: boolean; items?: { total?: number } }; data?: any[] };
   };
   const fetchJikanPageWithRetry = async (page = 1, limit = 25, genre = "", retries = 4) => {
@@ -1727,12 +2171,32 @@ function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: AppData; 
       seasons: []
     };
   };
+  const hasEveryGenre = (anime: Anime, genres: string[]) => genres.every((genre) => (anime.genres ?? []).some((item) => item.toLowerCase() === genre.toLowerCase()));
+  const describeGenres = (genres: string[]) => genres.length ? genres.join(" + ") : "all";
+  const removeAnimeByFilter = (count: number | "all", genres: string[]) => {
+    const matches = data.animes.filter((anime) => !genres.length || hasEveryGenre(anime, genres));
+    const removeSet = new Set((count === "all" ? matches : matches.slice(0, count)).map((anime) => anime.id));
+    const nextAnimes = data.animes.filter((anime) => !removeSet.has(anime.id));
+    commit(withAudit({ ...data, animes: nextAnimes }, currentUser, "ai:command", "Ani Ai", `Removed ${removeSet.size} ${describeGenres(genres)} anime`));
+    setMessage("Done Anime removed");
+    return `Done Anime removed. Removed ${removeSet.size} ${describeGenres(genres)} anime. Remaining anime: ${nextAnimes.length}.`;
+  };
   const runLocalCommand = async (command: string) => {
     const lower = command.toLowerCase();
-    const founderOnly = /add all anime|add all animes|import all anime|import all animes|delete all anime|delete all animes|delete all user|delete all users/i.test(command);
+    const founderOnly = /add all|import all|delete all|remove all|delete \d+|remove \d+|delete all user|delete all users/i.test(command);
     if (founderOnly && currentUser?.role !== "founder") return "Denied. Only founder accounts can run add-all or delete-all commands.";
     if (/(delete|edit).*(founder)/i.test(command)) return "Denied. Ani Ai cannot edit or delete founder role users.";
-    if (/delete all anime|delete all animes/i.test(command)) {
+    const removeAllMatch = command.match(/(?:remove|delete)\s+all(?:\s+(.+?))?\s+(?:anime|animes|titles)\b/i);
+    if (removeAllMatch) {
+      const genres = parseRequestedGenres(removeAllMatch[1] || "");
+      return removeAnimeByFilter("all", genres);
+    }
+    const removeCountMatch = command.match(/(?:remove|delete)\s+(\d+)(?:\s+(.+?))?\s+(?:anime|animes|titles)\b/i);
+    if (removeCountMatch) {
+      const genres = parseRequestedGenres(removeCountMatch[2] || "");
+      return removeAnimeByFilter(Number(removeCountMatch[1]), genres);
+    }
+    if (/(?:delete|remove) all anime|(?:delete|remove) all animes/i.test(command)) {
       const next = withAudit({ ...data, animes: [] }, currentUser, "ai:command", "Ani Ai", "Deleted all anime by founder command");
       commit(next);
       return "Done. All anime records were deleted.";
@@ -1746,56 +2210,147 @@ function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: AppData; 
     const singleId = command.match(/anilist(?:\s+id)?\s+(\d+)/i)?.[1];
     if (singleId) {
       const media = await fetchAniListOne(singleId);
-      const anime = animeFromAniList(media);
-      const exists = data.animes.some((item) => item.anilistId === anime.anilistId || item.id === anime.id);
-      const animes = exists ? data.animes.map((item) => item.anilistId === anime.anilistId || item.id === anime.id ? { ...item, ...anime, seasons: item.seasons } : item) : [anime, ...data.animes];
-      commit(withAudit({ ...data, animes }, currentUser, exists ? "anime:edit" : "anime:create", anime.title, `Ani Ai synced AniList ID ${singleId}`));
-      return `${exists ? "Updated" : "Added"} ${anime.title} from AniList.`;
+      const anime = await enrichAniListAnime(animeFromAniList(media));
+      const merged = mergeAnime([anime]);
+      const saveResult = await safeCommit(withAudit({ ...data, animes: merged.animes }, currentUser, merged.fresh ? "anime:create" : "anime:edit", anime.title, `Ani Ai synced AniList ID ${singleId}`));
+      if (!saveResult?.ok) {
+        setMessage("Save failed");
+        return `Failed to save to Turso: ${saveResult?.error || "unknown error"}. Found AniList ID ${singleId} but could not persist it. Check the Database tab and make sure Turso is connected.`;
+      }
+      return `${merged.fresh ? "Added" : "Updated"} ${anime.title} from AniList with ${anime.characters?.length ?? 0} character(s) and ${anime.staff?.length ?? 0} staff member(s).`;
+    }
+    const titleImport = command.match(/^(?:add|import)\s+(.+?)(?:\s+anime| animes)?$/i);
+    if (titleImport && !/\b(all|\d+|anilist|mal|myanimelist)\b/i.test(titleImport[1])) {
+      const title = titleImport[1].trim();
+      const started = Date.now();
+      pushAssistant(`Found command: add ${title}. Searching AniList and MyAnimeList/MAL.`);
+      const [foundId, malItem] = await Promise.all([
+        fetchAniListSearch(title).catch(() => undefined),
+        fetchJikanSearch(title).catch(() => undefined)
+      ]);
+      if (!foundId && !malItem) return `I could not find ${title} on AniList or MyAnimeList/MAL.`;
+      let anime: Anime;
+      if (foundId) {
+        const media = await fetchAniListOne(String(foundId));
+        anime = await enrichAniListAnime(animeFromAniList({ ...media, idMal: media.idMal || malItem?.mal_id }));
+      } else {
+        const base = animeFromJikan(malItem);
+        const malCredits = await fetchFullMalCredits(base.malId || String(malItem.mal_id)).catch(() => ({ staff: [], characters: [] }));
+        anime = { ...base, staff: malCredits.staff, characters: malCredits.characters };
+      }
+      const merged = mergeAnime([anime]);
+      const saveResult = await safeCommit(withAudit({ ...data, animes: merged.animes }, currentUser, merged.fresh ? "anime:create" : "anime:edit", anime.title, `Ani Ai added ${title} from AniList/MAL search`));
+      if (!saveResult?.ok) {
+        setMessage("Save failed");
+        return `Failed to save to Turso: ${saveResult?.error || "unknown error"}. Found ${anime.title} but could not persist it. Check the Database tab and make sure Turso is connected.`;
+      }
+      setMessage("Done Anime added");
+      return `${merged.fresh ? "Added" : "Updated"} ${anime.title}. Searched AniList and MAL. Synced ${anime.characters?.length ?? 0} character(s) and ${anime.staff?.length ?? 0} staff member(s). Time: ${formatElapsed(Date.now() - started)}.`;
     }
     const limitedImport = command.match(/(?:add|import)\s+(\d+)(?:\s+(.+?))?\s+(?:anime|animes|titles)\b/i);
     if (limitedImport) {
-      const requested = Math.min(Math.max(Number(limitedImport[1]), 1), 500);
-      const genre = parseRequestedGenre(limitedImport[2] || "");
+      const requested = Math.min(Math.max(Number(limitedImport[1]), 1), 10000);
+      const genres = parseRequestedGenres(limitedImport[2] || "");
+      const primaryGenre = genres.includes("Hentai") ? "Hentai" : genres[0] || "";
       const started = Date.now();
       const perPage = 50;
       const pages = Math.ceil(requested / perPage);
-      pushAssistant(`Found command: add ${requested}${genre ? ` ${genre}` : ""} anime. Estimated time: about ${Math.max(3, pages * 2)} seconds.`);
+      // More accurate estimate:
+      //  - Each AniList page ~1.2s (network + 180ms sleep + possible retry)
+      //  - Each MAL fill page ~1.6s (350ms sleep + Jikan rate limit)
+      //  - Each anime enrichment ~2.5s (paginated staff/characters from AniList + MAL staff/characters)
+      //    at concurrency 3 -> effective ~1s per anime
+      const estAniListSec = Math.max(2, Math.ceil(pages * 1.2));
+      const estMalFillSec = Math.max(0, Math.ceil(Math.ceil(Math.max(requested - pages * perPage, 0) / 25) * 1.6));
+      const estEnrichSec = Math.ceil(requested * 1.0);
+      pushAssistant(`Found command: add ${requested}${genres.length ? ` ${describeGenres(genres)}` : ""} anime. Estimated time: about ${Math.max(4, estAniListSec + estMalFillSec + estEnrichSec)} seconds (including full staff/character sync from AniList + MAL). I'll report the real elapsed time when done.`);
       const incoming: Anime[] = [];
+      const failedAniListPages: number[] = [];
+      const failedMalPages: number[] = [];
       for (let page = 1; page <= pages; page++) {
-        const result = await fetchAniListPageWithRetry(page, perPage, genre);
-        incoming.push(...result.media.map(animeFromAniList));
+        try {
+          const result = await fetchAniListPageWithRetry(page, perPage, primaryGenre);
+          incoming.push(...result.media.map(animeFromAniList).filter((anime) => hasEveryGenre(anime, genres)));
+          if (result.pageInfo.hasNextPage === false) break;
+        } catch {
+          failedAniListPages.push(page);
+          if (failedAniListPages.length <= 3) pushAssistant(`AniList page ${page} failed after retries. Continuing and filling from MAL/Jikan.`);
+        }
+        if (dedupeAnime(incoming).length >= requested) break;
+        if (page % 20 === 0) pushAssistant(`Import progress: ${dedupeAnime(incoming).length}/${requested} fetched.`);
+        await sleep(180);
       }
-      const selected = incoming.slice(0, requested);
-      const merged = mergeAnime(selected);
-      commit(withAudit({ ...data, animes: merged.animes }, currentUser, "ai:command", "Ani Ai", `Imported ${merged.fresh} ${genre} anime`));
+      if (dedupeAnime(incoming).length < requested) {
+        const needed = requested - dedupeAnime(incoming).length;
+        const jikanPages = Math.min(500, Math.max(Math.ceil(needed / 25) + 20, Math.ceil(requested / 25)));
+        pushAssistant(`AniList found ${dedupeAnime(incoming).length}/${requested}. Filling the rest from MyAnimeList/MAL.`);
+        for (let page = 1; page <= jikanPages; page++) {
+          try {
+            const result = await fetchJikanPageWithRetry(page, 25, primaryGenre);
+            incoming.push(...(result.data ?? []).map(animeFromJikan).filter((anime) => hasEveryGenre(anime, genres)));
+            if (result.pagination?.has_next_page === false) break;
+          } catch {
+            failedMalPages.push(page);
+            if (failedMalPages.length <= 3) pushAssistant(`MAL page ${page} failed after retries. Continuing with next page.`);
+          }
+          if (dedupeAnime(incoming).length >= requested) break;
+          if (page % 25 === 0) pushAssistant(`MAL fill progress: ${dedupeAnime(incoming).length}/${requested} fetched.`);
+          await sleep(350);
+        }
+      }
+      const selected = dedupeAnime(incoming).slice(0, requested);
+      // Enrich every selected anime with full staff + characters from AniList AND MAL.
+      pushAssistant(`Syncing full staff & characters for ${selected.length} anime from AniList and MyAnimeList/MAL. This is the slow part - no limit on count, all credits are fetched.`);
+      const enriched = await enrichAnimeBatch(selected, 3, (done, total) => {
+        if (done % 5 === 0 || done === total) pushAssistant(`Credit sync progress: ${done}/${total} anime enriched.`);
+      });
+      const merged = mergeAnime(enriched);
+      const saveResult = await safeCommit(withAudit({ ...data, animes: merged.animes }, currentUser, "ai:command", "Ani Ai", `Imported ${merged.fresh} ${describeGenres(genres)} anime`));
+      if (!saveResult?.ok) {
+        setMessage("Save failed");
+        return `Failed to save to Turso: ${saveResult?.error || "unknown error"}. The anime were fetched but not persisted. Check the Database tab and make sure Turso is connected.`;
+      }
       setMessage("Done Anime added");
-      return `Done Anime added. Found ${incoming.length}${genre ? ` ${genre}` : ""} anime from AniList, added ${merged.fresh}, updated ${merged.updated}, skipped ${selected.length - merged.fresh} duplicate(s). Time: ${formatElapsed(Date.now() - started)}.`;
+      const foundUnique = dedupeAnime(incoming).length;
+      const totalStaff = merged.animes.reduce((sum, a) => sum + (a.staff?.length ?? 0), 0);
+      const totalChars = merged.animes.reduce((sum, a) => sum + (a.characters?.length ?? 0), 0);
+      const notEnough = foundUnique < requested ? `${requested}${genres.length ? ` ${describeGenres(genres)}` : ""} anime do not exist in the fetched AniList/MAL results. I found ${foundUnique}, so I added all unique titles I found. ` : "";
+      return `Done Anime added. ${notEnough}Requested ${requested}${genres.length ? ` ${describeGenres(genres)}` : ""} anime, found ${foundUnique}, added ${merged.fresh}, updated ${merged.updated}, skipped ${selected.length - merged.fresh} duplicate(s). Synced ${totalStaff} staff and ${totalChars} characters across all anime. Failed pages after retries: AniList ${failedAniListPages.length}, MAL ${failedMalPages.length}. Time: ${formatElapsed(Date.now() - started)}.`;
     }
-    if (/add all anime|add all animes|import all anime|import all animes|from anilist|from myanimelist|from mal/i.test(command)) {
+    const addAllMatch = command.match(/(?:add|import)\s+all(?:\s+(.+?))?\s+(?:anime|animes|titles)\b/i);
+    if (addAllMatch || /from anilist|from myanimelist|from mal/i.test(command)) {
+      const genres = parseRequestedGenres(addAllMatch?.[1] || command);
+      const primaryGenre = genres.includes("Hentai") ? "Hentai" : genres[0] || "";
       const started = Date.now();
       const fullImport = /all/i.test(command);
       const requested = Number(command.match(/(\d+)\s*(anime|animes|titles|records)?/i)?.[1] || 0);
       const perPage = 50;
       const failedAniListPages: number[] = [];
       const failedMalPages: number[] = [];
-      const firstAniList = await fetchAniListPageWithRetry(1, perPage);
-      const aniListTotal = firstAniList.pageInfo.total || firstAniList.media.length;
-      const aniListPages = fullImport ? (firstAniList.pageInfo.lastPage || Math.ceil(aniListTotal / perPage)) : Math.ceil(Math.max(requested || 1500, 50) / perPage);
+      let firstAniList: AniListPageResult | null = null;
+      try {
+        firstAniList = await fetchAniListPageWithRetry(1, perPage, primaryGenre);
+      } catch {
+        failedAniListPages.push(1);
+      }
+      const aniListTotal = firstAniList?.pageInfo.total || firstAniList?.media.length || 0;
+      const aniListPages = firstAniList ? (fullImport ? (firstAniList.pageInfo.lastPage || Math.ceil(aniListTotal / perPage)) : Math.ceil(Math.max(requested || 1500, 50) / perPage)) : 0;
       let firstJikan: Awaited<ReturnType<typeof fetchJikanPageWithRetry>> | null = null;
       try {
-        firstJikan = /mal|myanimelist|all/i.test(command) ? await fetchJikanPageWithRetry(1, 25) : null;
+        firstJikan = /mal|myanimelist|all/i.test(command) ? await fetchJikanPageWithRetry(1, 25, primaryGenre) : null;
       } catch {
         failedMalPages.push(1);
       }
       const malTotal = firstJikan?.pagination?.items?.total || 0;
       const malPages = firstJikan ? (fullImport ? (firstJikan.pagination?.last_visible_page || Math.ceil(malTotal / 25)) : Math.ceil(Math.max(requested || 1500, 25) / 25)) : 0;
       const estimatedSeconds = Math.ceil((aniListPages * 0.8) + (malPages * 0.45));
-      pushAssistant(`I found about ${aniListTotal} anime in AniList and ${malTotal || "unknown"} anime in MyAnimeList/MAL. Estimated import time: ${formatElapsed(estimatedSeconds * 1000)}. Starting import now.`);
-      const incoming: Anime[] = firstAniList.media.map(animeFromAniList);
+      pushAssistant(`I found about ${aniListTotal}${genres.length ? ` ${describeGenres(genres)}` : ""} anime in AniList and ${malTotal || "unknown"} in MyAnimeList/MAL. Estimated import time: ${formatElapsed(estimatedSeconds * 1000)}. Starting import now.`);
+      const incoming: Anime[] = firstAniList ? firstAniList.media.map(animeFromAniList).filter((anime) => hasEveryGenre(anime, genres)) : [];
       for (let page = 2; page <= aniListPages; page++) {
         try {
-          const result = await fetchAniListPageWithRetry(page, perPage);
-          incoming.push(...result.media.map(animeFromAniList));
+          const result = await fetchAniListPageWithRetry(page, perPage, primaryGenre);
+          incoming.push(...result.media.map(animeFromAniList).filter((anime) => hasEveryGenre(anime, genres)));
+          if (result.pageInfo.hasNextPage === false) break;
         } catch {
           failedAniListPages.push(page);
           pushAssistant(`AniList page ${page} failed after retries. Continuing with next page.`);
@@ -1804,11 +2359,11 @@ function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: AppData; 
         await sleep(250);
       }
       if (firstJikan) {
-        incoming.push(...(firstJikan.data ?? []).map(animeFromJikan));
+        incoming.push(...(firstJikan.data ?? []).map(animeFromJikan).filter((anime) => hasEveryGenre(anime, genres)));
         for (let page = 2; page <= malPages; page++) {
           try {
-            const result = await fetchJikanPageWithRetry(page, 25);
-            incoming.push(...(result.data ?? []).map(animeFromJikan));
+            const result = await fetchJikanPageWithRetry(page, 25, primaryGenre);
+            incoming.push(...(result.data ?? []).map(animeFromJikan).filter((anime) => hasEveryGenre(anime, genres)));
           } catch {
             failedMalPages.push(page);
             pushAssistant(`MAL page ${page} failed after retries. Continuing with next page.`);
@@ -1817,12 +2372,23 @@ function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: AppData; 
           await sleep(450);
         }
       }
-      const selected = fullImport ? incoming : incoming.slice(0, requested || 1500);
-      const merged = mergeAnime(selected);
-      commit(withAudit({ ...data, animes: merged.animes }, currentUser, "ai:command", "Ani Ai", `Imported ${merged.fresh} anime from AniList/MAL`));
+      const selected = fullImport ? dedupeAnime(incoming) : dedupeAnime(incoming).slice(0, requested || 1500);
+      // Enrich every selected anime with full staff + characters from AniList AND MAL.
+      pushAssistant(`Syncing full staff & characters for ${selected.length} anime from AniList and MyAnimeList/MAL. This is the slow part - no limit on count, all credits are fetched. Save happens after.`);
+      const enriched = await enrichAnimeBatch(selected, 3, (done, total) => {
+        if (done % 25 === 0 || done === total) pushAssistant(`Credit sync progress: ${done}/${total} anime enriched.`);
+      });
+      const merged = mergeAnime(enriched);
+      const saveResult = await safeCommit(withAudit({ ...data, animes: merged.animes }, currentUser, "ai:command", "Ani Ai", `Imported ${merged.fresh} anime from AniList/MAL`));
       const elapsed = formatElapsed(Date.now() - started);
+      if (!saveResult?.ok) {
+        setMessage("Save failed");
+        return `Failed to save to Turso: ${saveResult?.error || "unknown error"}. The anime were fetched but not persisted. Check the Database tab and make sure Turso is connected.`;
+      }
       setMessage("Done All Anime added");
-      return `Done All Anime added. I found ${aniListTotal} anime in AniList and ${malTotal || "unknown"} anime in MyAnimeList/MAL. Added ${merged.fresh}, updated ${merged.updated}, skipped ${selected.length - merged.fresh} duplicate(s). Failed pages after retries: AniList ${failedAniListPages.length}, MAL ${failedMalPages.length}. It took ${elapsed}.`;
+      const totalStaff = merged.animes.reduce((sum, a) => sum + (a.staff?.length ?? 0), 0);
+      const totalChars = merged.animes.reduce((sum, a) => sum + (a.characters?.length ?? 0), 0);
+      return `Done All Anime added. I found ${aniListTotal} anime in AniList and ${malTotal || "unknown"} anime in MyAnimeList/MAL. Added ${merged.fresh}, updated ${merged.updated}, skipped ${selected.length - merged.fresh} duplicate(s). Synced ${totalStaff} staff and ${totalChars} characters across all anime. Failed pages after retries: AniList ${failedAniListPages.length}, MAL ${failedMalPages.length}. It took ${elapsed}.`;
     }
     const deleteUserEmail = command.match(/delete user\s+([^\s]+)/i)?.[1];
     if (deleteUserEmail) {
@@ -1893,31 +2459,145 @@ function UsersAdmin({ data, commit, currentUser }: { data: AppData; commit: (d: 
 
 function AnimeForm({ draft, setDraft }: { draft: Anime; setDraft: (a: Anime) => void }) {
   const set = (patch: Partial<Anime>) => setDraft({ ...draft, ...patch });
+  const fetchFullAniListCreditsForForm = async (id: string) => {
+    const query = `query($id:Int,$page:Int,$perPage:Int){Media(id:$id,type:ANIME){staff(page:$page,perPage:$perPage,sort:RELEVANCE){pageInfo{hasNextPage}edges{role node{id name{full native} image{large} description siteUrl}}}characters(page:$page,perPage:$perPage,sort:[ROLE,RELEVANCE,ID]){pageInfo{hasNextPage}edges{role node{id name{full native} image{large} description siteUrl}voiceActors(language:JAPANESE,sort:RELEVANCE){name{full} image{large}}}}}}`;
+    const staff: AnimeCredit[] = [];
+    const characters: AnimeCredit[] = [];
+    for (let page = 1; page <= 200; page++) {
+      let response = await fetch("/api/anilist", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { id: Number(id), page, perPage: 50 } }) }).catch(() => null);
+      if (!response?.ok) response = await fetch("https://graphql.anilist.co", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { id: Number(id), page, perPage: 50 } }) });
+      if (!response.ok) break;
+      const media = (await response.json()).data?.Media;
+      staff.push(...((media?.staff?.edges ?? []).map((edge: any) => ({
+        id: edge.node?.id ? `anilist-staff-${edge.node.id}` : undefined,
+        name: edge.node?.name?.full || "",
+        nativeName: edge.node?.name?.native || "",
+        role: edge.role || "Staff",
+        image: edge.node?.image?.large || "",
+        description: compactDescription(edge.node?.description),
+        siteUrl: edge.node?.siteUrl || ""
+      }))));
+      characters.push(...((media?.characters?.edges ?? []).map((edge: any) => {
+        const voiceActor = edge.voiceActors?.[0];
+        return {
+          id: edge.node?.id ? `anilist-character-${edge.node.id}` : undefined,
+          name: edge.node?.name?.full || "",
+          nativeName: edge.node?.name?.native || "",
+          role: [edge.role, voiceActor?.name?.full ? `VA: ${voiceActor.name.full}` : ""].filter(Boolean).join(" - ") || "Character",
+          image: edge.node?.image?.large || "",
+          description: compactDescription(edge.node?.description),
+          siteUrl: edge.node?.siteUrl || ""
+        };
+      })));
+      if (!media?.staff?.pageInfo?.hasNextPage && !media?.characters?.pageInfo?.hasNextPage) break;
+      await new Promise((resolve) => window.setTimeout(resolve, 350));
+    }
+    return { staff: dedupeCredits(staff), characters: dedupeCredits(characters) };
+  };
+  const fetchFullMalCreditsForForm = async (malId: string) => {
+    const fetchJikanPath = async (path: string) => {
+      const response = await fetch("/api/jikan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }) });
+      if (!response.ok) throw new Error("MAL sync failed.");
+      return response.json();
+    };
+    const [characterJson, staffJson] = await Promise.all([
+      fetchJikanPath(`/anime/${Number(malId)}/characters`).catch(() => ({ data: [] })),
+      fetchJikanPath(`/anime/${Number(malId)}/staff`).catch(() => ({ data: [] }))
+    ]);
+    const characters = dedupeCredits((characterJson.data ?? []).map((entry: any) => {
+      const voiceActor = entry.voice_actors?.find((actor: any) => actor.language === "Japanese")?.person ?? entry.voice_actors?.[0]?.person;
+      return {
+        id: entry.character?.mal_id ? `mal-character-${entry.character.mal_id}` : undefined,
+        name: formatMalName(entry.character?.name),
+        role: [entry.role, voiceActor?.name ? `VA: ${formatMalName(voiceActor.name)}` : ""].filter(Boolean).join(" - ") || "Character",
+        image: entry.character?.images?.jpg?.image_url || "",
+        siteUrl: entry.character?.url || "",
+        priority: Number(entry.favorites || 0)
+      };
+    }));
+    const staff = dedupeCredits((staffJson.data ?? []).flatMap((entry: any) => (entry.positions?.length ? entry.positions : ["Staff"]).map((position: string) => ({
+      id: entry.person?.mal_id ? `mal-staff-${entry.person.mal_id}-${position}` : undefined,
+      name: formatMalName(entry.person?.name),
+      role: position,
+      image: entry.person?.images?.jpg?.image_url || "",
+      siteUrl: entry.person?.url || ""
+    }))));
+    return { staff, characters };
+  };
   const syncAnilist = async () => {
     if (!draft.anilistId) return;
-    const query = `query ($id: Int) { Media(id: $id, type: ANIME) { id idMal format season seasonYear startDate { year } episodes duration status title { romaji english native } description coverImage { extraLarge large } bannerImage genres tags { name } averageScore studios(isMain: true) { nodes { name } } } }`;
-    const response = await fetch("https://graphql.anilist.co", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { id: Number(draft.anilistId) } }) });
+    const query = `query($id:Int){Media(id:$id,type:ANIME){id idMal format season seasonYear startDate{year} status isAdult title{english romaji native} description coverImage{large extraLarge} bannerImage genres tags{name} averageScore studios(isMain:true){nodes{name}} staff(page:1,perPage:50,sort:RELEVANCE){edges{role node{id name{full native} image{large} description siteUrl}}} characters(page:1,perPage:50,sort:[ROLE,RELEVANCE,ID]){edges{role node{id name{full native} image{large} description siteUrl} voiceActors(language:JAPANESE,sort:RELEVANCE){name{full} image{large}}}}}}`;
+    let response = await fetch("/api/anilist", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { id: Number(draft.anilistId) } }) }).catch(() => null);
+    if (!response?.ok) response = await fetch("https://graphql.anilist.co", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { id: Number(draft.anilistId) } }) });
     const json = await response.json();
     const media = json.data?.Media;
     if (!media) return;
+    const synced = animeFromAniList(media);
+    const credits = await fetchFullAniListCreditsForForm(String(media.id)).catch(() => ({ staff: synced.staff ?? [], characters: synced.characters ?? [] }));
+    const malCredits = synced.malId ? await fetchFullMalCreditsForForm(synced.malId).catch(() => null) : null;
     setDraft({
       ...draft,
-      anilistId: String(media.id),
-      malId: media.idMal ? String(media.idMal) : draft.malId,
-      format: media.format === "MOVIE" ? "MOVIE" : media.format === "OVA" ? "OVA" : media.format === "ONA" ? "ONA" : media.format === "SPECIAL" ? "SPECIAL" : "TV",
-      season: media.season ?? "",
-      seasonYear: media.seasonYear ?? draft.seasonYear,
-      title: media.title.english || media.title.romaji || media.title.native || draft.title,
-      year: media.seasonYear ?? media.startDate?.year ?? draft.year,
-      studio: media.studios?.nodes?.[0]?.name ?? draft.studio,
-      genre: media.genres?.[0] ?? draft.genre,
-      genres: media.genres ?? draft.genres,
-      tags: media.tags?.slice(0, 12).map((tag: { name: string }) => tag.name) ?? draft.tags,
-      rating: media.averageScore ? Number((media.averageScore / 10).toFixed(1)) : draft.rating,
-      status: media.status ?? draft.status,
-      poster: media.coverImage?.extraLarge || media.coverImage?.large || draft.poster,
-      banner: media.bannerImage || draft.banner,
-      synopsis: String(media.description ?? draft.synopsis).replace(/<[^>]+>/g, "")
+      ...synced,
+      id: draft.id,
+      seasons: draft.seasons,
+      anilistId: synced.anilistId || draft.anilistId,
+      malId: synced.malId || draft.malId,
+      staff: malCredits?.staff.length ? malCredits.staff : credits.staff.length ? credits.staff : synced.staff,
+      characters: malCredits?.characters.length ? malCredits.characters : credits.characters.length ? credits.characters : synced.characters
+    });
+  };
+  const syncMal = async () => {
+    if (!draft.malId) return;
+    const malId = Number(draft.malId);
+    const fetchJikanPath = async (path: string) => {
+      const response = await fetch("/api/jikan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }) });
+      if (!response.ok) throw new Error("MAL sync failed.");
+      return response.json();
+    };
+    const [baseJson, characterJson, staffJson] = await Promise.all([
+      fetchJikanPath(`/anime/${malId}/full`),
+      fetchJikanPath(`/anime/${malId}/characters`).catch(() => ({ data: [] })),
+      fetchJikanPath(`/anime/${malId}/staff`).catch(() => ({ data: [] }))
+    ]);
+    const item = baseJson.data;
+    if (!item) return;
+    const genres = [item.genres, item.explicit_genres, item.themes, item.demographics].flat().filter(Boolean).map((genre: any) => genre.name).filter(Boolean);
+    const staff = dedupeCredits((staffJson.data ?? []).flatMap((entry: any) => (entry.positions?.length ? entry.positions : ["Staff"]).map((position: string) => ({
+      id: entry.person?.mal_id ? `mal-staff-${entry.person.mal_id}` : undefined,
+      name: formatMalName(entry.person?.name),
+      role: position,
+      image: entry.person?.images?.jpg?.image_url || "",
+      siteUrl: entry.person?.url || ""
+    }))));
+    const characters = dedupeCredits((characterJson.data ?? []).map((entry: any) => {
+      const voiceActor = entry.voice_actors?.find((actor: any) => actor.language === "Japanese")?.person ?? entry.voice_actors?.[0]?.person;
+      return {
+        id: entry.character?.mal_id ? `mal-character-${entry.character.mal_id}` : undefined,
+        name: formatMalName(entry.character?.name),
+        role: [entry.role, voiceActor?.name ? `VA: ${formatMalName(voiceActor.name)}` : ""].filter(Boolean).join(" - ") || "Character",
+        image: entry.character?.images?.jpg?.image_url || "",
+        description: compactDescription(entry.character?.about),
+        siteUrl: entry.character?.url || "",
+        priority: Number(entry.favorites || 0)
+      };
+    }));
+    setDraft({
+      ...draft,
+      malId: String(item.mal_id || malId),
+      title: item.title_english || item.title || item.title_japanese || draft.title,
+      format: item.type === "Movie" ? "MOVIE" : item.type === "OVA" ? "OVA" : item.type === "ONA" ? "ONA" : item.type === "Special" ? "SPECIAL" : "TV",
+      year: item.year || item.aired?.prop?.from?.year || draft.year,
+      studio: item.studios?.[0]?.name || draft.studio,
+      genre: genres[0] || draft.genre,
+      genres: genres.length ? Array.from(new Set(genres)) : draft.genres,
+      tags: Array.from(new Set([...(item.themes ?? []), ...(item.demographics ?? [])].map((tag: any) => tag.name).filter(Boolean))).slice(0, 12),
+      rating: item.score || draft.rating,
+      status: item.status || draft.status,
+      poster: item.images?.jpg?.large_image_url || item.images?.webp?.large_image_url || draft.poster,
+      banner: item.trailer?.images?.maximum_image_url || item.images?.jpg?.large_image_url || draft.banner,
+      synopsis: item.synopsis || draft.synopsis,
+      staff,
+      characters
     });
   };
   const genreOptions = allGenreOptions;
@@ -1925,7 +2605,7 @@ function AnimeForm({ draft, setDraft }: { draft: Anime; setDraft: (a: Anime) => 
     const nextGenres = checked ? Array.from(new Set([...(draft.genres ?? []), genre])) : (draft.genres ?? []).filter((item) => item !== genre);
     set({ genres: nextGenres, genre: nextGenres[0] ?? genre });
   };
-  return <div className="form-grid"><div className="anime-image-preview wide"><FastImage src={draft.banner || draft.poster} alt={draft.title || "Anime banner"} eager /><FastImage src={draft.poster} alt={draft.title || "Anime poster"} eager /><div><strong>{draft.title || "Image preview"}</strong><span>Poster and banner show here instantly after URL, upload, or AniList sync.</span></div></div><label className="field"><span>AniList ID</span><input value={draft.anilistId ?? ""} onChange={(e) => set({ anilistId: e.target.value })} /></label><label className="field"><span>MAL ID</span><input value={draft.malId ?? ""} onChange={(e) => set({ malId: e.target.value })} /></label><button className="btn-outline wide" onClick={syncAnilist}>Sync Metadata From AniList</button><label className="field"><span>Format</span><select value={draft.format} onChange={(e) => set({ format: e.target.value as Anime["format"] })}><option>TV</option><option>MOVIE</option><option>OVA</option><option>ONA</option><option>SPECIAL</option></select></label><label className="field"><span>Title</span><input value={draft.title} onChange={(e) => set({ title: e.target.value })} /></label><label className="field"><span>Studio</span><input value={draft.studio ?? ""} onChange={(e) => set({ studio: e.target.value })} placeholder="MAPPA, Kyoto Animation..." /></label><label className="field"><span>Year</span><input type="number" value={draft.year} onChange={(e) => set({ year: Number(e.target.value) })} /></label><label className="field"><span>Season</span><select value={draft.season ?? ""} onChange={(e) => set({ season: e.target.value as Anime["season"] })}><option value="">None</option><option>WINTER</option><option>SPRING</option><option>SUMMER</option><option>FALL</option></select></label><div className="field wide"><span>Genres</span><div className="genre-pill-grid">{genreOptions.map((genre) => <button type="button" key={genre} className={(draft.genres ?? []).includes(genre) ? "selected" : ""} onClick={() => toggleGenre(genre, !(draft.genres ?? []).includes(genre))}>{genre}</button>)}</div><small className="muted">Selected: {(draft.genres ?? []).join(", ") || "None"}</small></div><label className="field"><span>Tags comma separated</span><input value={(draft.tags ?? []).join(", ")} onChange={(e) => set({ tags: e.target.value.split(",").map((tag) => tag.trim()).filter(Boolean) })} placeholder="gojo, demons, school" /></label><label className="field"><span>Rating</span><input type="number" step="0.1" value={draft.rating} onChange={(e) => set({ rating: Number(e.target.value) })} /></label><label className="field"><span>Status</span><input value={draft.status} onChange={(e) => set({ status: e.target.value })} /></label><label className="field"><span>Poster URL</span><input value={draft.poster} onChange={(e) => set({ poster: e.target.value })} /></label><label className="field"><span>Banner URL</span><input value={draft.banner} onChange={(e) => set({ banner: e.target.value })} /></label><label className="field wide"><span>Synopsis</span><textarea value={draft.synopsis} onChange={(e) => set({ synopsis: e.target.value })} /></label></div>;
+  return <div className="form-grid"><div className="anime-image-preview wide"><FastImage src={draft.banner || draft.poster} alt={draft.title || "Anime banner"} eager /><FastImage src={draft.poster} alt={draft.title || "Anime poster"} eager /><div><strong>{draft.title || "Image preview"}</strong><span>Poster, banner, staff, and characters show here after AniList/MAL sync.</span></div></div><label className="field"><span>AniList ID</span><input value={draft.anilistId ?? ""} onChange={(e) => set({ anilistId: e.target.value })} /></label><label className="field"><span>MAL ID</span><input value={draft.malId ?? ""} onChange={(e) => set({ malId: e.target.value })} /></label><button className="btn-outline" onClick={syncAnilist}>Sync From AniList</button><button className="btn-outline" onClick={syncMal}>Sync From MAL</button><label className="field"><span>Format</span><select value={draft.format} onChange={(e) => set({ format: e.target.value as Anime["format"] })}><option>TV</option><option>MOVIE</option><option>OVA</option><option>ONA</option><option>SPECIAL</option></select></label><label className="field"><span>Title</span><input value={draft.title} onChange={(e) => set({ title: e.target.value })} /></label><label className="field"><span>Studio</span><input value={draft.studio ?? ""} onChange={(e) => set({ studio: e.target.value })} placeholder="MAPPA, Kyoto Animation..." /></label><label className="field"><span>Year</span><input type="number" value={draft.year} onChange={(e) => set({ year: Number(e.target.value) })} /></label><label className="field"><span>Season</span><select value={draft.season ?? ""} onChange={(e) => set({ season: e.target.value as Anime["season"] })}><option value="">None</option><option>WINTER</option><option>SPRING</option><option>SUMMER</option><option>FALL</option></select></label><div className="field wide"><span>Genres</span><div className="genre-pill-grid">{genreOptions.map((genre) => <button type="button" key={genre} className={(draft.genres ?? []).includes(genre) ? "selected" : ""} onClick={() => toggleGenre(genre, !(draft.genres ?? []).includes(genre))}>{genre}</button>)}</div><small className="muted">Selected: {(draft.genres ?? []).join(", ") || "None"}</small></div><label className="field"><span>Tags comma separated</span><input value={(draft.tags ?? []).join(", ")} onChange={(e) => set({ tags: e.target.value.split(",").map((tag) => tag.trim()).filter(Boolean) })} placeholder="gojo, demons, school" /></label><label className="field"><span>Rating</span><input type="number" step="0.1" value={draft.rating} onChange={(e) => set({ rating: Number(e.target.value) })} /></label><label className="field"><span>Status</span><input value={draft.status} onChange={(e) => set({ status: e.target.value })} /></label><label className="field"><span>Poster URL</span><input value={draft.poster} onChange={(e) => set({ poster: e.target.value })} /></label><label className="field"><span>Banner URL</span><input value={draft.banner} onChange={(e) => set({ banner: e.target.value })} /></label><label className="field wide"><span>Synopsis</span><textarea value={draft.synopsis} onChange={(e) => set({ synopsis: e.target.value })} /></label></div>;
 }
 
 function SeasonManager({ anime, setAnime }: { anime: Anime; setAnime: (a: Anime) => void }) {

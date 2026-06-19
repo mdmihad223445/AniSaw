@@ -3,6 +3,9 @@ services:
     build: .
     ports:
       - "8080:8080"
+    # Credentials come from .env (fill in TURSO_URL and TURSO_TOKEN there)
+    # The Dockerfile copies .env into the image so no extra config needed here.
+
   anisaw-php:
     image: php:8.3-cli
     working_dir: /app
