@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { languageOptions } from "./data";
+import { generateSecret as otpGenerateSecret, verify as otpVerify } from "otplib";
+import { QRCodeSVG } from "qrcode.react";
+import Cropper from "cropperjs";
+import "cropperjs/dist/cropper.css";
+import { cropAnimatedGif } from "./gifCrop";
 import type { AdsConfig, Anime, AnimeCredit, ApiPermission, AppData, Episode, EpisodeSource, LanguageOption, NewsArticle, Part, Season, SiteSettings, User, UserRole, AuditAction } from "./types";
 import { getSession, gravatar, makeId, saveData, seedData, setSession, sha256 } from "./storage";
 
@@ -104,7 +109,7 @@ const animeKeys = (anime: Anime) => Array.from(new Set([
   anime.title ? `title:${animeTitleKey(anime.title)}` : "",
   anime.title && anime.year ? `titleyear:${animeTitleKey(anime.title)}:${anime.year}` : ""
 ].filter(Boolean)));
-const validUsername = (value: string) => /^[a-z._]+$/.test(value);
+const validUsername = (value: string) => /^[a-z0-9._]+$/.test(value);
 const generateUserId = () => `u_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
 const fallbackImage = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='720' viewBox='0 0 480 720'%3E%3Crect width='480' height='720' fill='%23090909'/%3E%3Cpath d='M144 392h192L276 300l-44 58-28-36z' fill='%23222222'/%3E%3Ccircle cx='202' cy='270' r='26' fill='%23333333'/%3E%3Ctext x='240' y='460' text-anchor='middle' fill='%23777777' font-family='Arial' font-size='28' font-weight='700'%3EAniSaw%3C/text%3E%3C/svg%3E";
 
@@ -360,7 +365,9 @@ function readUpload(file: File, onLoad: (url: string) => void) {
 }
 
 function profilePath(user: User) {
-  return `/profile/${encodeURIComponent(user.customId || user.username)}`;
+  // Always link to /profile/@username so the URL is shareable and readable.
+  const handle = (user.customId || user.username || "").replace(/^@/, "");
+  return `/profile/@${encodeURIComponent(handle)}`;
 }
 
 function withAudit(data: AppData, actor: User | null, action: AuditAction, target: string, details: string): AppData {
@@ -479,7 +486,9 @@ export default function App() {
       else if (path === "/collections" || path === "/collection") setPage("collections");
       else if (path === "/admin" || path.startsWith("/admin/")) setPage("admin");
       else if (path.startsWith("/profile/")) {
-        setActiveId(decodeURIComponent(path.split("/").pop() || ""));
+        // Support /profile/@username and /profile/username and /profile/<customId>
+        const raw = decodeURIComponent(path.split("/").pop() || "");
+        setActiveId(raw.replace(/^@/, ""));
         setPage("profile");
       } else if (path === "/profile") {
         setPage("profile");
@@ -565,6 +574,55 @@ export default function App() {
     navigator.serviceWorker?.getRegistration().then((registration) => registration?.update()).catch(() => {});
   }, [data]);
 
+  // Apply non-color theme configuration as CSS variables so the rest of the
+  // site can pick them up (card radius, shadows, density, fonts, animation speed).
+  useEffect(() => {
+    if (!data) return;
+    const s = data.settings;
+    const root = document.documentElement;
+    // Card corner radius
+    const radiusMap = { sharp: "2px", rounded: "8px", soft: "14px", pill: "24px" } as const;
+    root.style.setProperty("--card-radius", radiusMap[s.cardCornerRadius] || "8px");
+    // Card shadow
+    const shadowMap = {
+      none: "none",
+      subtle: "0 4px 12px rgba(0,0,0,.18)",
+      medium: "0 8px 22px rgba(0,0,0,.30)",
+      strong: "0 16px 40px rgba(0,0,0,.50)"
+    } as const;
+    root.style.setProperty("--card-shadow", shadowMap[s.cardShadow] || shadowMap.subtle);
+    // Layout density (gaps & padding multipliers)
+    const densityMap = { compact: "0.7", comfortable: "1", spacious: "1.35" } as const;
+    root.style.setProperty("--density", densityMap[s.layoutDensity] || "1");
+    // Animation speed (transition durations)
+    const speedMap = { instant: "0ms", fast: "100ms", normal: "200ms", slow: "400ms" } as const;
+    root.style.setProperty("--anim-speed", speedMap[s.animationSpeed] || "200ms");
+    // Catalog grid columns
+    root.style.setProperty("--catalog-cols", String(s.gridColumnsDesktop || 6));
+    // Font families (only applied if non-empty; CSS falls back to defaults otherwise)
+    const fontStack: Record<string, string> = {
+      "DM Sans": '"DM Sans", sans-serif',
+      "Inter": '"Inter", sans-serif',
+      "Poppins": '"Poppins", sans-serif',
+      "System UI": 'system-ui, -apple-system, sans-serif'
+    };
+    const headingStack: Record<string, string> = {
+      "Playfair Display": '"Playfair Display", serif',
+      "DM Serif Display": '"DM Serif Display", serif',
+      "Inter": '"Inter", sans-serif',
+      "System UI": 'system-ui, -apple-system, sans-serif'
+    };
+    if (s.fontFamily && fontStack[s.fontFamily]) root.style.setProperty("--body-font", fontStack[s.fontFamily]);
+    if (s.headingFontFamily && headingStack[s.headingFontFamily]) root.style.setProperty("--heading-font", headingStack[s.headingFontFamily]);
+    // Body class for hero overlay style & episode list style
+    document.body.classList.toggle("hero-overlay-solid", s.heroOverlayStyle === "solid");
+    document.body.classList.toggle("hero-overlay-vignette", s.heroOverlayStyle === "vignette");
+    document.body.classList.toggle("hero-overlay-none", s.heroOverlayStyle === "none");
+    document.body.classList.toggle("episode-list-grid", s.episodeListStyle === "grid");
+    document.body.classList.toggle("hide-rating-badge", !s.showRatingBadge);
+    document.body.classList.toggle("hide-year-on-cards", !s.showYearOnCards);
+  }, [data]);
+
   useEffect(() => () => {
     if (manifestUrlRef.current) URL.revokeObjectURL(manifestUrlRef.current);
   }, []);
@@ -578,16 +636,20 @@ export default function App() {
     return () => window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
   }, []);
 
+  // Toast counter — increments on every setMessage call so the toast re-mounts
+  // and re-animates even when the same message is spammed.
+  const [toastId, setToastId] = useState(0);
   const setMessage = (value: string) => {
-    setRawMessage("");
-    window.setTimeout(() => setRawMessage(value), 0);
+    if (!value) { setRawMessage(""); return; }
+    setRawMessage(value);
+    setToastId((n) => n + 1);
   };
 
   useEffect(() => {
     if (!message) return;
-    const timer = window.setTimeout(() => setRawMessage(""), 3200);
+    const timer = window.setTimeout(() => setRawMessage(""), 4000);
     return () => window.clearTimeout(timer);
-  }, [message]);
+  }, [message, toastId]);
 
   const currentUser = useMemo(() => data?.users.find((u) => u.id === sessionUserId) ?? null, [data, sessionUserId]);
   const isAdmin = canUseAdmin(currentUser?.role);
@@ -620,7 +682,7 @@ export default function App() {
   async function login(email: string, password: string) {
     if (!data) return;
     const hash = await sha256(password);
-    const user = data.users.find((u) => u.email.toLowerCase() === email.toLowerCase() && u.passwordHash === hash);
+    const user = data.users.find((u) => (u.email.toLowerCase() === email.toLowerCase() || u.username.toLowerCase() === email.toLowerCase()) && u.passwordHash === hash);
     if (!user) {
       setMessage("Email or password is wrong.");
       return "Email or password is wrong.";
@@ -692,9 +754,13 @@ export default function App() {
 
   function addUserList(key: "watching" | "toWatch" | "watched", animeId: string) {
     if (!currentUser) return setModal("login");
-    const next = Array.from(new Set([...currentUser[key], animeId]));
+    const existing = currentUser[key] ?? [];
+    const isAdded = existing.includes(animeId);
+    const next = isAdded
+      ? existing.filter((id) => id !== animeId)
+      : Array.from(new Set([...existing, animeId]));
     updateUser({ [key]: next } as Partial<User>);
-    setMessage("Saved to your library.");
+    setMessage(isAdded ? "Removed from your library." : "Saved to your library.");
   }
 
   async function installApp() {
@@ -714,7 +780,7 @@ export default function App() {
     setModal("saveCollection");
   }
 
-  if (!data) return <div className="app-loading">Loading Anisaw...</div>;
+  if (!data) return null;
 
   const filtered = data.animes.filter((a) => a.title.toLowerCase().includes(search.toLowerCase()));
   const smartResults = search.trim()
@@ -730,16 +796,16 @@ export default function App() {
   return (
     <>
       <Nav page={page} go={go} search={search} setSearch={setSearch} smartResults={smartResults} smartSearchOpen={smartSearchOpen} setSmartSearchOpen={setSmartSearchOpen} user={currentUser} settings={data.settings} installApp={installApp} openModal={setModal} logout={logout} />
-      {message && <button className={/wrong|failed|fail|canceled|locked|early|error/i.test(message) ? "toast error" : "toast success"} onClick={() => setRawMessage("")}>{message}</button>}
+      {message && <button key={toastId} className={/wrong|failed|fail|canceled|cancelled|locked|early|error|invalid|cannot|denied|not authenticated|not found|too many|rate limit|too large|upgrade required/i.test(message) ? "toast error" : "toast success"} onClick={() => setRawMessage("")}>{message}</button>}
       <main>
-        {page === "home" && <Home animes={data.animes} collections={data.collections} settings={data.settings} go={go} addUserList={addUserList} />}
-        {page === "catalog" && <Catalog animes={filtered} go={go} />}
+        {page === "home" && <Home animes={data.animes} collections={data.collections.filter((c) => !c.ownerId || c.ownerId === currentUser?.id)} settings={data.settings} go={go} addUserList={addUserList} />}
+        {page === "catalog" && <Catalog animes={filtered} go={go} settings={data.settings} />}
         {page === "news" && <News articles={data.news} go={go} />}
-        {page === "collections" && <Collections data={data} currentUser={currentUser} commit={commit} openModal={setModal} setMessage={setMessage} />}
+        {page === "collections" && <Collections data={data} currentUser={currentUser} commit={commit} openModal={setModal} setMessage={setMessage} go={go} />}
         {page === "collectionView" && <CollectionView collection={activeCollection} animes={data.animes} go={go} setMessage={setMessage} />}
         {page === "profile" && <Profile user={profileUser} viewer={currentUser} animes={data.animes} tab={profileTab} setTab={setProfileTab} go={go} logout={logout} setMessage={setMessage} />}
-        {page === "settings" && <Settings user={currentUser} emailConfig={data.email} isAdmin={isAdmin} updateUser={updateUser} go={go} logout={logout} setMessage={setMessage} />}
-        {page === "anime" && (activeAnime ? <AnimeDetail anime={activeAnime} related={data.animes.filter((a) => a.genre === activeAnime.genre && a.id !== activeAnime.id)} go={go} addUserList={addUserList} saveToCollection={openSaveCollection} startWatch={(episodeId) => { const episode = activeAnime.seasons.flatMap((s) => s.parts).flatMap((p) => p.episodes).find((item) => item.id === episodeId); setWatchIds({ animeId: activeAnime.id, episodeId }); window.history.pushState(null, "", seasonEpisodePath(activeAnime, episode)); window.scrollTo(0, 0); }} /> : <EmptyContent title="Empty library" text="No anime has been added yet." centered />)}
+        {page === "settings" && <Settings user={currentUser} emailConfig={data.email} isAdmin={isAdmin} updateUser={updateUser} go={go} logout={logout} setMessage={setMessage} users={data.users} />}
+        {page === "anime" && (activeAnime ? <AnimeDetail anime={activeAnime} related={data.animes.filter((a) => a.genre === activeAnime.genre && a.id !== activeAnime.id)} go={go} currentUser={currentUser} addUserList={addUserList} saveToCollection={openSaveCollection} startWatch={(episodeId) => { const episode = activeAnime.seasons.flatMap((s) => s.parts).flatMap((p) => p.episodes).find((item) => item.id === episodeId); setWatchIds({ animeId: activeAnime.id, episodeId }); window.history.pushState(null, "", seasonEpisodePath(activeAnime, episode)); window.scrollTo(0, 0); }} /> : <EmptyContent title="Empty library" text="No anime has been added yet." centered />)}
         {page === "watch" && <Watch data={data} commit={commit} user={currentUser} anime={watchAnime} episode={watchEpisode} recommendations={getRecommendations(data.animes, currentUser, watchAnime)} startWatch={(episodeId) => { if (!watchAnime) return; const episode = watchAnime.seasons.flatMap((s) => s.parts).flatMap((p) => p.episodes).find((item) => item.id === episodeId); setWatchIds({ animeId: watchAnime.id, episodeId }); window.history.pushState(null, "", seasonEpisodePath(watchAnime, episode)); window.scrollTo(0, 0); }} go={go} setMessage={setMessage} />}
         {page === "article" && (activeArticle ? <Article article={activeArticle} articles={data.news} go={go} /> : <EmptyContent title="No news added yet" text="Add news from the admin panel first." />)}
         {page === "admin" && (isAdmin ? <Admin data={data} commit={commit} currentUser={currentUser} allowed={isAdmin} setMessage={setMessage} /> : <NoAdminAccess go={go} />)}
@@ -750,8 +816,8 @@ export default function App() {
       <Footer settings={data.settings} go={go} />
       {modal === "login" && <AuthModal mode="login" users={data.users} emailConfig={data.email} close={() => setModal(null)} switchMode={() => setModal("signup")} login={login} signup={signup} />}
       {modal === "signup" && <AuthModal mode="signup" users={data.users} emailConfig={data.email} close={() => setModal(null)} switchMode={() => setModal("login")} login={login} signup={signup} />}
-      {modal === "collection" && <CollectionModal data={data} commit={commit} close={() => setModal(null)} />}
-      {modal === "saveCollection" && <SaveToCollectionModal data={data} animeId={animeToSave} commit={commit} close={() => setModal(null)} setMessage={setMessage} />}
+      {modal === "collection" && <CollectionModal data={data} commit={commit} close={() => setModal(null)} ownerId={currentUser?.id} />}
+      {modal === "saveCollection" && <SaveToCollectionModal data={data} animeId={animeToSave} commit={commit} close={() => setModal(null)} setMessage={setMessage} ownerId={currentUser?.id} />}
     </>
   );
 }
@@ -760,17 +826,24 @@ function Nav({ page, go, search, setSearch, smartResults, smartSearchOpen, setSm
   page: Page; go: (p: Page, id?: string) => void; search: string; setSearch: (v: string) => void; smartResults: Anime[]; smartSearchOpen: boolean; setSmartSearchOpen: (v: boolean) => void; user: User | null; settings: SiteSettings; installApp: () => void; openModal: (m: Modal) => void; logout: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const closeMobile = () => setMobileOpen(false);
   return (
     <nav className="navbar">
-      <button className="logo" style={{ color: settings.siteNameColor || "#fff" }} onClick={() => go("home")}>{settings.siteName || "Anisaw"}</button>
+      <button className="logo" style={{ color: settings.siteNameColor || "#fff" }} onClick={() => { go("home"); closeMobile(); }}>{settings.siteName || "Anisaw"}</button>
       <div className="nav-links">
         {(["home", "catalog", "news", "collections"] as Page[]).map((p) => <button key={p} className={page === p ? "active" : ""} onClick={() => go(p)}>{p[0].toUpperCase() + p.slice(1)}</button>)}
       </div>
-      <div className="nav-search-wrap"><label className="nav-search"><span>Search</span><input value={search} onChange={(e) => { setSearch(e.target.value); setSmartSearchOpen(true); }} placeholder="Search anime" onFocus={() => { go("catalog"); setSmartSearchOpen(true); }} onBlur={() => window.setTimeout(() => setSmartSearchOpen(false), 150)} /></label>{smartSearchOpen && smartResults.length > 0 && <div className="smart-search-popover">{smartResults.map((anime) => <button key={anime.id} onClick={() => go("anime", anime.id)}><img src={anime.poster} alt="" /><span>{anime.title}</span></button>)}</div>}</div>
+      <div className="nav-search-wrap"><label className="nav-search"><input value={search} onChange={(e) => { setSearch(e.target.value); setSmartSearchOpen(true); }} placeholder="Search here..." onFocus={() => { go("catalog"); setSmartSearchOpen(true); }} onBlur={() => window.setTimeout(() => setSmartSearchOpen(false), 150)} /></label>{smartSearchOpen && smartResults.length > 0 && <div className="smart-search-popover">{smartResults.map((anime) => <button key={anime.id} onClick={() => go("anime", anime.id)}><img src={anime.poster} alt="" /><span>{anime.title}</span></button>)}</div>}</div>
+      <button className="hamburger" onClick={() => setMobileOpen(!mobileOpen)} aria-label="Toggle menu">
+        <span style={{ transform: mobileOpen ? "translateY(7px) rotate(45deg)" : "none" }} />
+        <span style={{ opacity: mobileOpen ? 0 : 1 }} />
+        <span style={{ transform: mobileOpen ? "translateY(-7px) rotate(-45deg)" : "none" }} />
+      </button>
       {user ? (
         <div className="nav-user">
-          <button className="btn-ghost" onClick={() => go("profile")}>My Library</button>
-          <button className="btn-primary" onClick={installApp}>Install App</button>
+          <button className="btn-ghost hide-on-mobile" onClick={() => go("profile")}>My Library</button>
+          <button className="btn-primary hide-on-mobile" onClick={installApp}>Install App</button>
           <div className="profile-menu-wrap">
             <button className="avatar-button" onClick={() => setMenuOpen(!menuOpen)}><img src={user.avatarUrl || gravatar(user.email)} alt={user.username} /></button>
             {menuOpen && <div className="profile-menu">
@@ -783,11 +856,25 @@ function Nav({ page, go, search, setSearch, smartResults, smartSearchOpen, setSm
         </div>
       ) : (
         <div className="nav-user">
-          <button className="btn-ghost" onClick={() => openModal("login")}>Log In</button>
-          <button className="btn-primary" onClick={() => openModal("signup")}>Get Started</button>
-          <button className="btn-outline" onClick={installApp}>Install App</button>
+          <button className="btn-ghost hide-on-mobile" onClick={() => openModal("login")}>Log In</button>
+          <button className="btn-primary hide-on-mobile" onClick={() => openModal("signup")}>Get Started</button>
+          <button className="btn-outline hide-on-mobile" onClick={installApp}>Install App</button>
         </div>
       )}
+      {mobileOpen && <>
+        <div className="mobile-overlay" onClick={closeMobile} />
+        <div className="mobile-menu">
+          <div className="mobile-nav-links">
+            {(["home", "catalog", "news", "collections"] as Page[]).map((p) => (
+              <button key={p} className={page === p ? "active" : ""} onClick={() => { go(p); closeMobile(); }}>{p[0].toUpperCase() + p.slice(1)}</button>
+            ))}
+          </div>
+          {!user && <div className="mobile-auth">
+            <button className="btn-ghost" onClick={() => { openModal("login"); closeMobile(); }}>Log In</button>
+            <button className="btn-primary" onClick={() => { openModal("signup"); closeMobile(); }}>Get Started</button>
+          </div>}
+        </div>
+      </>}
     </nav>
   );
 }
@@ -807,7 +894,13 @@ function Home({ animes, collections, settings, go, addUserList }: { animes: Anim
     preloadImage(heroImage);
     slides.slice(0, 3).forEach((item) => preloadImage(item.imageUrl || animes.find((anime) => anime.id === item.animeId)?.banner));
   }, [heroImage, slides.length, animes]);
-  if (!hero) return <EmptyContent title="Build your anime library" text="Use the admin panel to add anime, hero banners, news, and collections." />;
+  // Sort by rating so "Most Popular" actually shows popular first.
+  const popularSorted = useMemo(() => [...animes].sort((a, b) => b.rating - a.rating), [animes]);
+  // 3 rows on desktop (6 cols × 3 rows = 18 cards) — then Show More.
+  const POPULAR_INITIAL = 18;
+  const [popularExpanded, setPopularExpanded] = useState(false);
+  const popularVisible = popularExpanded ? popularSorted : popularSorted.slice(0, POPULAR_INITIAL);
+  if (!hero) return <EmptyContent home title="No anime added yet" text="Use the admin panel to add anime, hero banners, news, and collections." />;
   return (
     <section>
       <div className={`home-hero hero-size-${settings.heroBannerSize || "leaderboard"}`}>
@@ -816,19 +909,23 @@ function Home({ animes, collections, settings, go, addUserList }: { animes: Anim
         <div className="home-hero-content">
           <h1>{hero.title}</h1>
           <div className="hero-btns">
-            <button className="btn-primary" onClick={() => go("anime", hero.id)}>Learn More</button>
+            <button className="btn-primary" onClick={() => go("anime", hero.id)}>Watch</button>
             <button className="btn-outline" onClick={() => addUserList("toWatch", hero.id)}>To Watch</button>
           </div>
           {slides.length > 1 && <div className="hero-dots">{slides.map((item, index) => <button key={item.id} className={index === slideIndex ? "active" : ""} onClick={() => setSlideIndex(index)} aria-label={`Hero banner ${index + 1}`} />)}</div>}
         </div>
       </div>
       <Rail title="Special For You" animes={animes.slice(1, 7)} go={go} />
-      <section className="home-section">
-        <h2 className="section-label">Featured Collections</h2>
-        <div className="collections-row">{collections.map((c) => <CollectionCard key={c.id} collection={c} animes={animes} />)}</div>
-      </section>
       <Rail title="Trending Now" animes={[...animes].sort((a, b) => b.rating - a.rating).slice(0, 8)} go={go} />
-      <section className="home-section"><h2 className="section-label">Most Popular</h2><div className="anime-grid">{animes.map((a) => <AnimeCard key={a.id} anime={a} go={go} />)}</div></section>
+      <section className="home-section">
+        <h2 className="section-label">Most Popular</h2>
+        <div className="anime-grid">{popularVisible.map((a) => <AnimeCard key={a.id} anime={a} go={go} />)}</div>
+        {popularSorted.length > POPULAR_INITIAL && (
+            <div className="home-show-more-wrap">
+              <button className="home-show-more" onClick={() => popularExpanded ? go("catalog") : setPopularExpanded(true)}>{popularExpanded ? "View All in Catalog" : "Show More"}</button>
+            </div>
+        )}
+      </section>
     </section>
   );
 }
@@ -846,7 +943,7 @@ function AnimeCard({ anime, go, compact = false }: { anime: Anime; go: (p: Page,
   );
 }
 
-function Catalog({ animes, go }: { animes: Anime[]; go: (p: Page, id?: string) => void }) {
+function Catalog({ animes, go, settings }: { animes: Anime[]; go: (p: Page, id?: string) => void; settings: SiteSettings }) {
   const genres = Array.from(new Set(animes.flatMap((a) => a.genres?.length ? a.genres : [a.genre])));
   const studios = Array.from(new Set(animes.map((a) => a.studio).filter(Boolean))) as string[];
   const years = Array.from(new Set(animes.map((a) => a.year))).sort((a, b) => b - a);
@@ -861,6 +958,14 @@ function Catalog({ animes, go }: { animes: Anime[]; go: (p: Page, id?: string) =
     (year === "All" || String(a.year) === year) &&
     (season === "All" || a.season === season)
   );
+  // Use the site-wide default sort from settings (rating / year / title).
+  const sortMode = settings.defaultCatalogSort || "rating";
+  const sorted = [...visible].sort((a, b) => {
+    if (sortMode === "year") return (b.seasonYear || b.year) - (a.seasonYear || a.year);
+    if (sortMode === "title") return a.title.localeCompare(b.title);
+    return b.rating - a.rating;
+  });
+  const sortLabel = sortMode === "year" ? "Sort by year" : sortMode === "title" ? "Sort by title (A → Z)" : "Sort by rating";
   return (
     <div className="page-shell catalog-layout">
       <aside className="filter-panel">
@@ -871,38 +976,232 @@ function Catalog({ animes, go }: { animes: Anime[]; go: (p: Page, id?: string) =
         <label className="field"><span>Season</span><select value={season} onChange={(e) => setSeason(e.target.value)}><option>All</option>{seasons.map((s) => <option key={s}>{s}</option>)}</select></label>
         <div className="filter-list">{genres.map((g) => <button key={g} className={genre === g ? "active-pill" : ""} onClick={() => setGenre(g)}>{g}</button>)}</div>
       </aside>
-      <section><div className="catalog-header"><h2>{visible.length} Titles</h2><span>Sort by rating</span></div><div className="anime-grid">{visible.sort((a, b) => b.rating - a.rating).map((a) => <AnimeCard key={a.id} anime={a} go={go} />)}</div></section>
+      <section><div className="catalog-header"><h2>{sorted.length} Titles</h2><span>{sortLabel}</span></div><div className="anime-grid">{sorted.map((a) => <AnimeCard key={a.id} anime={a} go={go} />)}</div></section>
     </div>
   );
 }
 
 function News({ articles, go }: { articles: NewsArticle[]; go: (p: Page, id?: string) => void }) {
   if (!articles.length) return <EmptyContent title="No news added yet" text="Add news from the admin panel." />;
-  const [hero, ...cards] = articles;
-  return <div className="page-shell"><div className="page-title-section"><h1>News</h1></div><button className="news-hero" onClick={() => go("article", hero.id)}><img src={hero.image} alt={hero.title} /><span><small>{hero.time}</small><strong>{hero.title}</strong></span></button><div className="news-grid">{cards.map((n) => <button className="news-card" key={n.id} onClick={() => go("article", n.id)}><img src={n.image} alt={n.title} /><span><small>{n.time}</small><strong>{n.title}</strong></span></button>)}</div></div>;
+  // If an article is pinned, it shows full-width at the top (no "Pinned" text badge).
+  // If nothing is pinned, show ALL articles in a 3-column grid (3 per row).
+  const pinned = articles.find((a) => a.pinned);
+  if (pinned) {
+    const cards = articles.filter((a) => a !== pinned);
+    return <div className="page-shell"><div className="page-title-section"><h1>News</h1></div><button className="news-hero" onClick={() => go("article", pinned.id)}><img src={pinned.image} alt={pinned.title} /><span><small>{pinned.time}</small><strong>{pinned.title}</strong></span></button><div className="news-grid">{cards.map((n) => <button className="news-card" key={n.id} onClick={() => go("article", n.id)}><img src={n.image} alt={n.title} /><span><small>{n.time}</small><strong>{n.title}</strong></span></button>)}</div></div>;
+  }
+  return <div className="page-shell"><div className="page-title-section"><h1>News</h1></div><div className="news-grid">{articles.map((n) => <button className="news-card" key={n.id} onClick={() => go("article", n.id)}><img src={n.image} alt={n.title} /><span><small>{n.time}</small><strong>{n.title}</strong></span></button>)}</div></div>;
 }
 
-function Collections({ data, currentUser, commit, openModal, setMessage }: { data: AppData; currentUser: User | null; commit: (d: AppData) => void; openModal: (m: Modal) => void; setMessage: (v: string) => void }) {
-  const sharedId = new URLSearchParams(window.location.search).get("collection");
-  const collections = sharedId ? [...data.collections].sort((a, b) => Number(b.id === sharedId) - Number(a.id === sharedId)) : data.collections;
-  const sharedCollection = data.collections.find((collection) => collection.id === sharedId);
-  const sharedAnime = sharedCollection?.animeIds.map((id) => data.animes.find((anime) => anime.id === id)).filter(Boolean) as Anime[] | undefined;
-  const share = async (collectionId: string) => {
-    const url = `${window.location.origin}/collection/${encodeURIComponent(collectionId)}`;
+function Collections({ data, currentUser, commit, openModal, setMessage, go }: { data: AppData; currentUser: User | null; commit: (d: AppData) => void; openModal: (m: Modal) => void; setMessage: (v: string) => void; go: (p: Page, id?: string) => void }) {
+  // Only show collections owned by the current user. Collections without an
+  // ownerId (legacy data) are shown to everyone for backwards compat.
+  const collections = data.collections.filter((c) => !c.ownerId || c.ownerId === currentUser?.id);
+  const [showAll, setShowAll] = useState(false);
+  // Per-tile "..." dropdown state — only one dropdown can be open at a time.
+  const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  // Edit modal: when set, shows the edit form pre-filled with this collection.
+  const [editingCollection, setEditingCollection] = useState<AppData["collections"][number] | null>(null);
+  // Delete confirmation: when set, asks the user to confirm deletion.
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  // Show first 9 by default (3x3 grid like the reference image). Show "Show More" only when there are more than 9.
+  const INITIAL_COUNT = 9;
+  const visibleCollections = showAll ? collections : collections.slice(0, INITIAL_COUNT);
+  const hasMore = collections.length > INITIAL_COUNT;
+
+  // Close any open menu when clicking outside (or pressing Escape).
+  useEffect(() => {
+    if (!menuOpenId) return;
+    const onDoc = () => setMenuOpenId(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMenuOpenId(null); };
+    window.addEventListener("click", onDoc);
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("click", onDoc); window.removeEventListener("keydown", onKey); };
+  }, [menuOpenId]);
+
+  const shareCollection = async (collection: AppData["collections"][number]) => {
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(`${location.origin}/collection/${collection.id}`);
       setMessage("Collection link copied successfully.");
     } catch {
-      const input = document.createElement("input");
-      input.value = url;
-      document.body.appendChild(input);
-      input.select();
-      document.execCommand("copy");
-      input.remove();
-      setMessage("Collection link copied successfully.");
+      setMessage("Copy link failed.");
     }
+    setMenuOpenId(null);
   };
-  return <div className="collections-showcase"><div className="collection-float left">{data.animes.slice(0, 4).map((a) => <img key={a.id} src={a.poster} alt="" />)}</div><div className="collection-float right">{data.animes.slice(4, 8).map((a) => <img key={a.id} src={a.poster} alt="" />)}</div><section className="collections-window"><div className="collections-page-header"><h1>Featured Collections</h1><button className="btn-primary" onClick={() => currentUser ? openModal("collection") : openModal("login")}>Create Playlist</button></div>{sharedCollection && <section className="shared-collection-detail"><div><h2>{sharedCollection.title}</h2><p>{sharedCollection.description || `${sharedCollection.animeIds.length} saved anime`}</p></div><button className="btn-outline" onClick={() => share(sharedCollection.id)}>Share Link</button><div className="anime-grid">{sharedAnime?.map((anime) => <AnimeCard key={anime.id} anime={anime} go={() => undefined} />)}</div>{!sharedAnime?.length && <p className="muted">No anime saved in this collection yet.</p>}</section>}<div className="collections-grid">{collections.map((c) => <div className={c.id === sharedId ? "coll-card shared" : "coll-card"} key={c.id}><CollectionCard collection={c} animes={data.animes} /><p>{c.description || `${c.animeIds.length} saved anime`}</p><div className="collection-actions"><button className="btn-primary" onClick={() => { window.history.pushState(null, "", `/collection/${c.id}`); window.location.reload(); }}>View</button><button className="btn-outline" onClick={() => share(c.id)}>Share Link</button><button className="btn-ghost" onClick={() => commit({ ...data, collections: data.collections.filter((x) => x.id !== c.id) })}>Delete</button></div></div>)}</div><button className="collection-show-more">Show More</button></section></div>;
+
+  const deleteCollection = (id: string) => {
+    const target = data.collections.find((c) => c.id === id);
+    commit({ ...data, collections: data.collections.filter((c) => c.id !== id) });
+    setConfirmDeleteId(null);
+    setMenuOpenId(null);
+    setMessage(`Deleted playlist "${target?.title || "Untitled"}".`);
+  };
+
+  return (
+    <div className="collections-page">
+      <section className="collections-page-inner">
+        <div className="collections-page-header">
+          <h1>Featured Collections</h1>
+          <button className="btn-primary" onClick={() => currentUser ? openModal("collection") : openModal("login")}>+ Create New</button>
+        </div>
+        {collections.length === 0 ? (
+          <EmptyContent title="No collections yet" text="Create your first playlist to organize your favorite anime." centered />
+        ) : (
+          <>
+            <div className="collections-grid-cards">
+              {visibleCollections.map((c) => {
+                const posters = c.animeIds
+                  .map((id) => data.animes.find((a) => a.id === id)?.poster)
+                  .filter(Boolean) as string[];
+                return (
+                  <div key={c.id} className="collection-tile" onClick={() => go("collectionView", c.id)}>
+                    <CollectionCoverflow posters={posters} />
+                    <div className="collection-tile-meta">
+                      <div className="collection-tile-title-row">
+                        <strong>{c.title}</strong>
+                        <button
+                          type="button"
+                          className="collection-tile-menu-btn"
+                          aria-label="Playlist actions"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMenuOpenId(menuOpenId === c.id ? null : c.id);
+                          }}
+                        >
+                          <span></span><span></span><span></span>
+                        </button>
+                        {menuOpenId === c.id && (
+                          <div className="collection-tile-menu" onClick={(e) => e.stopPropagation()}>
+                            <button type="button" onClick={() => { setEditingCollection(c); setMenuOpenId(null); }}>
+                              <span className="ctm-icon ctm-edit" aria-hidden="true" />
+                              Edit Playlist
+                            </button>
+                            <button type="button" onClick={() => shareCollection(c)}>
+                              <span className="ctm-icon ctm-share" aria-hidden="true" />
+                              Share Playlist
+                            </button>
+                            <button type="button" className="danger-item" onClick={() => { setConfirmDeleteId(c.id); setMenuOpenId(null); }}>
+                              <span className="ctm-icon ctm-delete" aria-hidden="true" />
+                              Delete Playlist
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <span>{c.animeIds.length} anime</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {hasMore && !showAll && (
+              <div className="collections-show-more-wrap">
+                <button className="collections-show-more" onClick={() => setShowAll(true)}>Show More</button>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+
+      {editingCollection && (
+        <EditCollectionModal
+          collection={editingCollection}
+          onSave={(title, description) => {
+            commit({
+              ...data,
+              collections: data.collections.map((c) => c.id === editingCollection.id ? { ...c, title, description } : c)
+            });
+            setEditingCollection(null);
+            setMessage("Playlist updated successfully.");
+          }}
+          onClose={() => setEditingCollection(null)}
+        />
+      )}
+
+      {confirmDeleteId && (
+        <DeleteCollectionModal
+          collection={data.collections.find((c) => c.id === confirmDeleteId)}
+          onConfirm={() => deleteCollection(confirmDeleteId)}
+          onClose={() => setConfirmDeleteId(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+// Coverflow layout: left poster tilted left, middle straight, right tilted right.
+// Matches the reference image (carousel/coverflow style with side items at ~15° angle).
+function CollectionCoverflow({ posters }: { posters: string[] }) {
+  // Pick the first 3 posters for the coverflow view. If fewer, we still render
+  // gracefully — 1 poster = centered, 2 posters = side-by-side, 0 = empty state.
+  const display = posters.slice(0, 3);
+  return (
+    <div className="collection-tile-collage coverflow-stage">
+      {display.length === 0 && <div className="collection-tile-empty">No anime</div>}
+      {display.length === 1 && (
+        <div className="coverflow-item coverflow-center">
+          <FastImage src={display[0]} alt="" />
+        </div>
+      )}
+      {display.length === 2 && (
+        <>
+          <div className="coverflow-item coverflow-left">
+            <FastImage src={display[0]} alt="" />
+          </div>
+          <div className="coverflow-item coverflow-right">
+            <FastImage src={display[1]} alt="" />
+          </div>
+        </>
+      )}
+      {display.length >= 3 && (
+        <>
+          <div className="coverflow-item coverflow-left">
+            <FastImage src={display[0]} alt="" />
+          </div>
+          <div className="coverflow-item coverflow-center">
+            <FastImage src={display[1]} alt="" />
+          </div>
+          <div className="coverflow-item coverflow-right">
+            <FastImage src={display[2]} alt="" />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// Edit-modal: reuses the same look as CollectionModal but pre-fills the fields.
+function EditCollectionModal({ collection, onSave, onClose }: { collection: AppData["collections"][number]; onSave: (title: string, description: string) => void; onClose: () => void }) {
+  const [title, setTitle] = useState(collection.title);
+  const [description, setDescription] = useState(collection.description);
+  return (
+    <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal">
+        <button className="modal-close" onClick={onClose}>x</button>
+        <h2>Edit Playlist</h2>
+        <label className="field"><span>Title</span><input value={title} onChange={(e) => setTitle(e.target.value)} /></label>
+        <label className="field"><span>Description</span><textarea value={description} onChange={(e) => setDescription(e.target.value)} /></label>
+        <button className="btn-primary full" onClick={() => { if (!title.trim()) return; onSave(title.trim(), description); }}>Save Changes</button>
+      </div>
+    </div>
+  );
+}
+
+// Delete-confirmation modal: prevents accidental destructive action.
+function DeleteCollectionModal({ collection, onConfirm, onClose }: { collection?: AppData["collections"][number]; onConfirm: () => void; onClose: () => void }) {
+  if (!collection) return null;
+  return (
+    <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal">
+        <button className="modal-close" onClick={onClose}>x</button>
+        <h2>Delete Playlist</h2>
+        <p className="muted">Are you sure you want to delete <strong style={{ color: "#fff" }}>{collection.title}</strong>? This action cannot be undone.</p>
+        <div className="admin-actions">
+          <button className="btn-outline" onClick={onClose}>Cancel</button>
+          <button className="danger" onClick={onConfirm}>Delete Playlist</button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function CollectionView({ collection, animes, go, setMessage }: { collection?: AppData["collections"][number]; animes: Anime[]; go: (p: Page, id?: string) => void; setMessage: (v: string) => void }) {
@@ -919,29 +1218,91 @@ function CollectionView({ collection, animes, go, setMessage }: { collection?: A
   return <div className="page-shell collection-view"><div className="page-title-section"><h1>{collection.title}</h1><p className="muted">{collection.description || `${saved.length} anime saved`}</p><button className="btn-outline" onClick={share}>Share collection</button></div><div className="anime-grid">{saved.map((anime) => <AnimeCard key={anime.id} anime={anime} go={go} />)}</div>{!saved.length && <EmptyContent title="No anime in this collection" text="Save anime from the anime detail page first." />}</div>;
 }
 
-function CollectionCard({ collection, animes }: { collection: AppData["collections"][number]; animes: Anime[] }) {
-  return <div><h3>{collection.title}</h3><div className="coll-thumbs">{collection.animeIds.slice(0, 3).map((id) => { const anime = animes.find((a) => a.id === id); return anime ? <FastImage key={id} src={anime.poster} alt={anime.title} /> : null; })}</div></div>;
+function CollectionCard({ collection, animes, go }: { collection: AppData["collections"][number]; animes: Anime[]; go: (p: Page, id?: string) => void }) {
+  const posters = collection.animeIds
+    .slice(0, 3)
+    .map((id) => animes.find((a) => a.id === id)?.poster)
+    .filter(Boolean) as string[];
+  return (
+    <button
+      type="button"
+      className="home-collection-card"
+      onClick={() => go("collectionView", collection.id)}
+      title={collection.title}
+    >
+      <h3>{collection.title}</h3>
+      <CollectionCoverflow posters={posters} />
+    </button>
+  );
 }
+
+const profileIcons = {
+  watching: "https://img.icons8.com/?size=100&id=5XiJ2fH1HjKN&format=png&color=FFFFFF",
+  toWatch: "https://img.icons8.com/?size=100&id=25157&format=png&color=FFFFFF",
+  watched: "https://img.icons8.com/?size=100&id=98955&format=png&color=FFFFFF",
+};
+const profileTabLabel: Record<"watching" | "toWatch" | "watched", string> = {
+  watching: "Watching",
+  toWatch: "To Watch",
+  watched: "Watched",
+};
 
 function Profile({ user, viewer, animes, tab, setTab, go, logout, setMessage }: { user: User | null; viewer: User | null; animes: Anime[]; tab: "watching" | "toWatch" | "watched"; setTab: (t: "watching" | "toWatch" | "watched") => void; go: (p: Page, id?: string) => void; logout: () => void; setMessage: (v: string) => void }) {
   if (!user) return <Gate />;
   const ids = user[tab];
-  const shareProfile = async () => {
-    const url = `${location.origin}${profilePath(user)}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      setMessage("Profile link copied successfully.");
-    } catch {
-      setMessage("Copy link failed.");
-    }
-  };
-  const historyAnime = new Set(user.watchHistory.map((item) => item.animeId)).size;
   const ownProfile = viewer?.id === user.id;
   const savedAnime = ids.map((id) => animes.find((a) => a.id === id)).filter(Boolean) as Anime[];
-  return <div><div className={`profile-banner profile-banner-${user.bannerSize || "wide"} ${user.bannerUrl ? "" : "empty"}`}>{user.bannerUrl ? <img src={user.bannerUrl} alt="" /> : <span>No profile banner yet</span>}</div><div className="profile-info-row"><img className="profile-avatar" src={user.avatarUrl || gravatar(user.email)} alt={user.username} /><div><h1>{user.fullName || user.username}</h1><div className="profile-role-line"><span>@{user.username}</span><RoleBadge role={user.role} verified={!!user.emailVerified} /></div><button className="btn-outline" onClick={shareProfile}>Share Profile</button></div></div><div className="profile-tabs">{(["watching", "toWatch", "watched"] as const).map((t) => <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>{t} <span>{user[t].length}</span></button>)}</div><section className="profile-content"><div className="metric-grid"><div><strong>{historyAnime}</strong><span>Anime watched</span></div><div><strong>{user.watchHistory.length}</strong><span>Episodes watched</span></div><div><strong>{user.favorites.length}</strong><span>Favorites</span></div></div><h2 className="section-label">Watch History</h2><div className="admin-table">{user.watchHistory.slice(0, 12).map((item) => { const anime = animes.find((a) => a.id === item.animeId); return <div className="admin-table-row" key={`${item.episodeId}-${item.updatedAt}`}><span>{anime?.title ?? "Deleted anime"}<small>{item.completed ? "Completed" : `${Math.floor(item.progress)}s watched`}</small></span><small>{new Date(item.updatedAt).toLocaleString()}</small></div>; })}</div>{savedAnime.length ? <div className="anime-grid">{savedAnime.map((a) => <AnimeCard key={a.id} anime={a} go={go} />)}</div> : <EmptyContent title="Empty library" text="Saved anime will show here." centered />}{ownProfile && <div className="profile-bottom-actions"><button className="danger" onClick={logout}>Log Out</button></div>}</section></div>;
+
+  return (
+    <div className="profile-page">
+      {/* Banner */}
+      <div className={`profile-banner profile-banner-${user.bannerSize || "wide"} ${user.bannerUrl ? "" : "empty"}`}>
+        {user.bannerUrl ? <img src={user.bannerUrl} alt="" /> : <span>No profile banner</span>}
+      </div>
+
+      {/* Overlapping Avatar + Info Section */}
+      <div className="profile-info-section">
+        <div className="profile-info-left">
+          <img className="profile-avatar" src={user.avatarUrl || gravatar(user.email)} alt={user.username} />
+          <div className="profile-user-details">
+            <h1 className="profile-username">{user.fullName || user.username}</h1>
+            <div className="profile-meta-row">
+              <span className="profile-at-username">@{user.username}</span>
+              <RoleBadge role={(user.role || "free user") as UserRole} verified={!!user.emailVerified} />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Tab Bar */}
+      <div className="profile-tabs-bar">
+        {(["watching", "toWatch", "watched"] as const).map((t) => (
+          <button key={t} className={`profile-tab-btn${tab === t ? " active" : ""}`} onClick={() => setTab(t)}>
+            <img src={profileIcons[t]} alt="" className="profile-tab-icon" />
+            <span>{profileTabLabel[t]}</span>
+            <span className="profile-tab-count">{user[t].length}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* Grid */}
+      <div className="profile-grid-wrap">
+        {savedAnime.length ? (
+          <div className="anime-grid">{savedAnime.map((a) => <AnimeCard key={a.id} anime={a} go={go} />)}</div>
+        ) : (
+          <EmptyContent title="Empty library" text="Saved anime will show here." centered />
+        )}
+        {ownProfile && (
+          <div className="profile-bottom-actions">
+            <button className="danger" onClick={logout}>Log Out</button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
-function Settings({ user, emailConfig, isAdmin, updateUser, go, logout, setMessage }: { user: User | null; emailConfig: AppData["email"]; isAdmin: boolean; updateUser: (p: Partial<User>) => void; go: (p: Page, id?: string) => void; logout: () => void; setMessage: (v: string) => void }) {
+function Settings({ user, emailConfig, isAdmin, updateUser, go, logout, setMessage, users }: { user: User | null; emailConfig: AppData["email"]; isAdmin: boolean; updateUser: (p: Partial<User>) => void; go: (p: Page, id?: string) => void; logout: () => void; setMessage: (v: string) => void; users: User[] }) {
   const [tab, setTab] = useState<"account" | "security">("account");
   const [username, setUsername] = useState(user?.username ?? "");
   const [fullName, setFullName] = useState(user?.fullName ?? "");
@@ -950,24 +1311,83 @@ function Settings({ user, emailConfig, isAdmin, updateUser, go, logout, setMessa
   const [email, setEmail] = useState(user?.email ?? "");
   const [currentPassword, setCurrentPassword] = useState("");
   const [password, setPassword] = useState("");
-  const [bannerSize, setBannerSize] = useState<User["bannerSize"]>(user?.bannerSize ?? "wide");
-  const [cropBannerSrc, setCropBannerSrc] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordStatus, setPasswordStatus] = useState<{ type: "success" | "error" | ""; msg: string }>({ type: "", msg: "" });
   const [emailCode, setEmailCode] = useState("");
   const [twoFactorCode, setTwoFactorCode] = useState("");
-  const [twoFactorSecret, setTwoFactorSecret] = useState(user?.twoFactorSecret || `ANISAW-${makeId("2fa").toUpperCase()}`);
+  const [disable2FACode, setDisable2FACode] = useState("");
+  const [show2FASetup, setShow2FASetup] = useState(false);
+  const [showDisable2FA, setShowDisable2FA] = useState(false);
+  const [twoFactorSecret, setTwoFactorSecret] = useState(() => {
+    const existing = user?.twoFactorSecret || "";
+    return /^[A-Z2-7]+=*$/.test(existing) && existing.length >= 16 ? existing : otpGenerateSecret();
+  });
+  const [verifying2FA, setVerifying2FA] = useState(false);
+  const [disabling2FA, setDisabling2FA] = useState(false);
+  const otpauthUri = useMemo(() => {
+    const issuer = encodeURIComponent("Anisaw");
+    const account = encodeURIComponent(user?.email || "user");
+    return `otpauth://totp/${issuer}:${account}?secret=${twoFactorSecret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
+  }, [twoFactorSecret, user?.email]);
   if (!user) return <Gate />;
+
+  // Premium+ users: 10MB + GIF. Free users: 5MB, no GIF.
+  const isPremium = canBypassAds(user.role);
+  const maxFileSize = isPremium ? 10 * 1024 * 1024 : 5 * 1024 * 1024;
+  const allowedTypes = isPremium ? ["image/png", "image/jpeg", "image/webp", "image/gif"] : ["image/png", "image/jpeg", "image/webp"];
+
+  const [cropSrc, setCropSrc] = useState("");
+  const [cropKind, setCropKind] = useState<"avatar" | "banner">("avatar");
+  // Compute the crop aspect ratio for the banner based on the user's banner size setting.
+  const bannerAspectMap: Record<string, number> = { compact: 320 / 100, wide: 16 / 5, cinema: 21 / 9, full: 16 / 7 };
+  const bannerAspect = bannerAspectMap[user?.bannerSize || "wide"] || 16 / 5;
+  const chooseFile = (file: File | undefined, kind: "avatar" | "banner") => {
+    if (!file) return;
+    const isGif = file.type === "image/gif";
+    if (!isPremium && isGif) {
+      setMessage("You can't use GIF in profile picture/banner. Upgrade to premium for GIF support.");
+      return;
+    }
+    if (file.size > maxFileSize) {
+      setMessage(`You can't upload profile/banner more than ${isPremium ? "10MB" : "5MB"}.`);
+      return;
+    }
+    if (!allowedTypes.includes(file.type)) {
+      setMessage("Only PNG, JPEG, WebP, or GIF images are allowed.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result);
+      // For GIF files, skip crop modal (cropping destroys animation) and use original directly.
+      if (isGif) {
+        if (kind === "avatar") setAvatarUrl(dataUrl);
+        else setBannerUrl(dataUrl);
+      } else {
+        setCropSrc(dataUrl);
+        setCropKind(kind);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const saveAccount = async () => {
-    if (!validUsername(username.trim())) return setMessage("Username can only use lowercase letters, dot, and underscore.");
-    updateUser({ username: username.trim(), fullName, avatarUrl, bannerUrl, bannerSize });
+    const cleanUsername = username.trim();
+    if (!validUsername(cleanUsername)) return setMessage("Username can only use lowercase letters, dot, and underscore.");
+    if (users.some((u) => u.username.toLowerCase() === cleanUsername.toLowerCase() && u.id !== user.id)) {
+      return setMessage("Username is Already taken.");
+    }
+    updateUser({ username: cleanUsername, fullName, avatarUrl, bannerUrl });
     setMessage("Saved changes successfully.");
   };
   const changePassword = async () => {
-    if (await sha256(currentPassword) !== user.passwordHash) return setMessage("Existing password is wrong.");
-    if (password.length <= 8) return setMessage("Password needs more than 8 characters.");
+    setPasswordStatus({ type: "", msg: "" });
+    if (password.length <= 8) { setPasswordStatus({ type: "error", msg: "Password needs more than 8 characters." }); return; }
+    if (password !== confirmPassword) { setPasswordStatus({ type: "error", msg: "Passwords don't match." }); return; }
+    if (await sha256(currentPassword) !== user.passwordHash) { setPasswordStatus({ type: "error", msg: "Wrong password." }); return; }
     updateUser({ passwordHash: await sha256(password) });
-    setCurrentPassword("");
-    setPassword("");
-    setMessage("Saved changes successfully.");
+    setCurrentPassword(""); setPassword(""); setConfirmPassword("");
+    setPasswordStatus({ type: "success", msg: "Password changed successfully." });
   };
   const sendEmailCode = async () => {
     try {
@@ -990,22 +1410,161 @@ function Settings({ user, emailConfig, isAdmin, updateUser, go, logout, setMessa
       setMessage(error instanceof Error ? error.message : "Wrong OTP.");
     }
   };
-  const enable2FA = () => {
-    if (!/^\d{6}$/.test(twoFactorCode)) return setMessage("Enter a valid 6 digit authenticator code.");
-    updateUser({ twoFactorEnabled: true, twoFactorSecret });
-    setMessage("Saved changes successfully.");
+  const enable2FA = async () => {
+    if (!/^\d{6}$/.test(twoFactorCode)) { setMessage("Enter a valid 6 digit authenticator code."); return; }
+    setVerifying2FA(true);
+    try {
+      const response = await fetch("/api/2fa/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ secret: twoFactorSecret, token: twoFactorCode })
+      });
+      const json = await response.json();
+      if (!response.ok || !json.ok) throw new Error(json.error || "Wrong authenticator code.");
+      updateUser({ twoFactorEnabled: true, twoFactorSecret });
+      setMessage("2FA enabled successfully.");
+      setTwoFactorCode("");
+      setShow2FASetup(false);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "2FA verify failed.");
+    } finally {
+      setVerifying2FA(false);
+    }
   };
-  return <div className="settings-layout"><aside className="settings-sidebar"><h1>Settings</h1><button className={tab === "account" ? "active" : ""} onClick={() => setTab("account")}>Account info</button><button className={tab === "security" ? "active" : ""} onClick={() => setTab("security")}>Security info</button>{isAdmin && <button onClick={() => go("admin")}>Admin panel</button>}<button className="danger-link" onClick={logout}>LogOut</button></aside><section className="settings-content">{tab === "account" ? <div className="settings-card"><h2>Account info</h2><div className="settings-avatar-row"><img src={avatarUrl || gravatar(user.email)} alt={username} /><div className="avatar-choice-row"><button className="change-btn" onClick={() => setAvatarUrl(gravatar(user.email))}>Use gravatar</button><button className="change-btn" onClick={() => setAvatarUrl("")}>Use custom avatar</button></div></div><label className="field"><span>Custom avatar image link</span><input value={avatarUrl} onChange={(e) => setAvatarUrl(e.target.value)} placeholder="https://... supports gif too" /></label><CropUpload label="Upload / crop avatar" aspect={1} onDone={setAvatarUrl} /><label className="field"><span>Profile banner image / gif link</span><input value={bannerUrl} onChange={(e) => setBannerUrl(e.target.value)} placeholder="https://.../banner.gif" /></label><CropUpload label="Upload / crop profile banner" aspect={32 / 10} onDone={setBannerUrl} /><label className="field"><span>Profile banner size</span><select value={bannerSize} onChange={(e) => setBannerSize(e.target.value as User["bannerSize"])}><option value="compact">Compact 320 x 100</option><option value="wide">Wide full banner</option><option value="cinema">Cinema banner</option><option value="full">Full page banner</option></select></label><button type="button" className={`settings-banner-preview profile-banner profile-banner-${bannerSize || "wide"} ${bannerUrl ? "" : "empty"}`} onClick={() => bannerUrl && setCropBannerSrc(bannerUrl)}>{bannerUrl ? <img src={bannerUrl} alt="" /> : <span>No banner selected</span>}</button>{cropBannerSrc && <ImageCropModal src={cropBannerSrc} aspect={32 / 10} onDone={setBannerUrl} onClose={() => setCropBannerSrc("")} />}<label className="field"><span>Username</span><input value={username} onChange={(e) => setUsername(e.target.value.toLowerCase())} /></label><label className="field"><span>Full name / nickname</span><input value={fullName} onChange={(e) => setFullName(e.target.value)} /></label><button className="settings-save-btn" onClick={saveAccount}>Save changes</button></div> : <div className="settings-card"><h2>Security info</h2><label className="field"><span>Email</span><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label><div className="settings-inline-actions"><button className="btn-outline" onClick={sendEmailCode}>Send code</button><input value={emailCode} onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="Email code" /><button className="btn-primary" onClick={verifyEmail}>Verify email</button></div><div className="settings-static-row"><span>Email verification</span><strong>{user.emailVerified ? "Verified" : "Not verified"}</strong></div><label className="field"><span>Existing password</span><input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></label><label className="field"><span>New password</span><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label><button className="btn-primary full" onClick={changePassword}>Change password</button><div className="twofa-box"><h3>Google Authenticator 2FA</h3><p>Secret: <code>{twoFactorSecret}</code></p><label className="field"><span>Authenticator code</span><input value={twoFactorCode} onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 digit code" /></label><button className="btn-outline" onClick={() => setTwoFactorSecret(`ANISAW-${makeId("2fa").toUpperCase()}`)}>Regenerate secret</button><button className="btn-primary" onClick={enable2FA}>{user.twoFactorEnabled ? "Update 2FA" : "Enable 2FA"}</button></div><button className="danger full" onClick={logout}>LogOut</button></div>}</section></div>;
+  const disable2FA = async () => {
+    if (!/^\d{6}$/.test(disable2FACode)) { setMessage("Enter a valid 6 digit authenticator code to disable 2FA."); return; }
+    setDisabling2FA(true);
+    try {
+      const response = await fetch("/api/2fa/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ secret: twoFactorSecret, token: disable2FACode })
+      });
+      const json = await response.json();
+      if (!response.ok || !json.ok) throw new Error(json.error || "Wrong authenticator code.");
+      updateUser({ twoFactorEnabled: false, twoFactorSecret: "" });
+      setTwoFactorSecret(otpGenerateSecret());
+      setDisable2FACode("");
+      setShowDisable2FA(false);
+      setMessage("2FA disabled. You can re-enable it anytime.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "2FA disable failed.");
+    } finally {
+      setDisabling2FA(false);
+    }
+  };
+
+  return (
+    <div className="settings-layout">
+      <aside className="settings-sidebar">
+        <h1>Settings</h1>
+        <button className={tab === "account" ? "active" : ""} onClick={() => setTab("account")}>Account info</button>
+        <button className={tab === "security" ? "active" : ""} onClick={() => setTab("security")}>Security info</button>
+        {isAdmin && <button onClick={() => go("admin")}>Admin panel</button>}
+        <button className="danger-link" onClick={logout}>LogOut</button>
+      </aside>
+      <section className="settings-content">
+        {tab === "account" ? (
+          <div className="settings-card">
+            <h2>Account info</h2>
+            {/* Profile picture */}
+            <label className="settings-pfp-upload" title="Click to upload profile picture">
+              <img src={avatarUrl || gravatar(user.email)} alt={username} />
+              <span className="settings-pfp-overlay">Edit profile</span>
+              <input type="file" accept={allowedTypes.join(",")} onChange={(e) => chooseFile(e.target.files?.[0], "avatar")} hidden />
+            </label>
+            {/* Full-width banner — click to upload/edit, shows exactly how it looks on profile */}
+            <label className={`settings-banner-upload-full profile-banner-${user?.bannerSize || "wide"}`} title="Click to upload banner">
+              {bannerUrl ? <img src={bannerUrl} alt="Banner preview" /> : <span className="settings-banner-placeholder">No banner</span>}
+              <span className="settings-banner-overlay">{bannerUrl ? "Edit banner" : "Add banner"}</span>
+              <input type="file" accept={allowedTypes.join(",")} onChange={(e) => chooseFile(e.target.files?.[0], "banner")} hidden />
+            </label>
+            {cropSrc && <ImageCropModal src={cropSrc} aspect={cropKind === "avatar" ? 1 : bannerAspect} onDone={(url) => { if (cropKind === "avatar") setAvatarUrl(url); else setBannerUrl(url); }} onClose={() => setCropSrc("")} />}
+            <p className="muted" style={{ fontSize: 11, marginBottom: 12 }}>
+              {isPremium ? "Premium: 10MB max, GIF supported." : "Free: 5MB max, static images only (PNG/JPEG/WebP). No GIF — upgrade to premium."}
+            </p>
+            <label className="field"><span>Full name</span><input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Your display name" /></label>
+            <label className="field"><span>Username</span><input value={username} onChange={(e) => setUsername(e.target.value.toLowerCase())} /></label>
+            <button className="settings-save-btn" onClick={saveAccount}>Save changes</button>
+          </div>
+        ) : (
+          <div className="settings-card">
+            <h2>Security info</h2>
+
+            {/* Change password section */}
+            <h3 className="settings-subheading">Change password</h3>
+            <label className="field"><span>Current password</span><input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></label>
+            <label className="field"><span>New password</span><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+            <label className="field"><span>Confirm password</span><input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} /></label>
+            {passwordStatus.msg && (
+              <div className={passwordStatus.type === "success" ? "inline-status success" : "inline-status error"}>{passwordStatus.msg}</div>
+            )}
+            <button className="btn-primary full" onClick={changePassword}>Change password</button>
+
+            {/* Change email section */}
+            <h3 className="settings-subheading">Change email</h3>
+            <label className="field"><span>Email</span><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
+            <div className="settings-static-row"><span>Email verification</span><strong>{user.emailVerified ? "Verified" : "Not verified"}</strong></div>
+            <div className="settings-inline-actions">
+              <button className="btn-outline" onClick={sendEmailCode}>Send code</button>
+              <input value={emailCode} onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="Email code" />
+              <button className="btn-primary" onClick={verifyEmail}>Verify email</button>
+            </div>
+
+            {/* 2FA section */}
+            <h3 className="settings-subheading">Two-factor authentication (2FA)</h3>
+            {user.twoFactorEnabled ? (
+              <div className="twofa-enabled-box">
+                <div className="settings-static-row"><span>2FA status</span><strong style={{ color: "var(--accent)" }}>Enabled</strong></div>
+                <p className="muted">Your account is protected with TOTP 2FA. You will be asked for a 6-digit code at login.</p>
+                {!showDisable2FA ? (
+                  <button className="danger" onClick={() => setShowDisable2FA(true)}>Disable 2FA</button>
+                ) : (
+                  <div className="twofa-disable-box">
+                    <p className="muted">Enter a 6-digit code from your authenticator app to confirm disabling 2FA.</p>
+                    <label className="field"><span>Authenticator code</span><input value={disable2FACode} onChange={(e) => setDisable2FACode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 digit code" /></label>
+                    <div className="admin-actions">
+                      <button className="btn-outline" onClick={() => { setShowDisable2FA(false); setDisable2FACode(""); }}>Cancel</button>
+                      <button className="danger" disabled={disabling2FA} onClick={disable2FA}>{disabling2FA ? "Disabling..." : "Confirm disable"}</button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : !show2FASetup ? (
+              <button className="btn-primary" onClick={() => { setTwoFactorSecret(otpGenerateSecret()); setShow2FASetup(true); }}>Enable 2FA</button>
+            ) : (
+              <div className="twofa-setup-box">
+                <p className="muted">Scan the QR code with Google Authenticator, Authy, 1Password, or any TOTP app. Then enter the 6-digit code from the app to confirm.</p>
+                <div className="twofa-qr"><QRCodeSVG value={otpauthUri} size={180} level="M" includeMargin={true} /></div>
+                <label className="field"><span>Manual key (if you can't scan)</span><input readOnly value={twoFactorSecret} /><small className="muted">Type this key into your authenticator app.</small></label>
+                <label className="field"><span>Authenticator code</span><input value={twoFactorCode} onChange={(e) => setTwoFactorCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 digit code" /></label>
+                <div className="admin-actions">
+                  <button className="btn-outline" onClick={() => { setShow2FASetup(false); setTwoFactorCode(""); }}>Cancel</button>
+                  <button className="btn-outline" onClick={() => setTwoFactorSecret(otpGenerateSecret())}>Regenerate key</button>
+                  <button className="btn-primary" disabled={verifying2FA} onClick={enable2FA}>{verifying2FA ? "Verifying..." : "Confirm & enable"}</button>
+                </div>
+              </div>
+            )}
+
+            <button className="danger full" style={{ marginTop: 24 }} onClick={logout}>LogOut</button>
+          </div>
+        )}
+      </section>
+    </div>
+  );
 }
 
-function AnimeDetail({ anime, related, go, addUserList, saveToCollection, startWatch }: { anime: Anime; related: Anime[]; go: (p: Page, id?: string) => void; addUserList: (k: "watching" | "toWatch" | "watched", id: string) => void; saveToCollection: (animeId: string) => void; startWatch: (episodeId: string) => void }) {
+function AnimeDetail({ anime, related, go, currentUser, addUserList, saveToCollection, startWatch }: { anime: Anime; related: Anime[]; go: (p: Page, id?: string) => void; currentUser: User | null; addUserList: (k: "watching" | "toWatch" | "watched", id: string) => void; saveToCollection: (animeId: string) => void; startWatch: (episodeId: string) => void }) {
   const [tab, setTab] = useState<"overview" | "staff" | "characters">("overview");
-  const [watched, setWatched] = useState(false);
   const firstEpisode = anime.seasons.flatMap((s) => s.parts).flatMap((p) => p.episodes)[0];
   const totalEpisodes = anime.seasons.flatMap((s) => s.parts).flatMap((p) => p.episodes).length;
   const genreText = (anime.genres?.length ? anime.genres : [anime.genre]).join(", ");
   const staff = anime.staff ?? [];
   const characters = anime.characters ?? [];
+  // Live read of the user's saved lists so the buttons reflect real state on every render.
+  const isWatching = !!currentUser?.watching.includes(anime.id);
+  const isToWatch = !!currentUser?.toWatch.includes(anime.id);
+  const isWatched = !!currentUser?.watched.includes(anime.id);
   const detailRows = [
     ["Type", anime.format],
     ["Episodes", String(totalEpisodes || 0)],
@@ -1017,7 +1576,81 @@ function AnimeDetail({ anime, related, go, addUserList, saveToCollection, startW
     ["Rating", String(anime.rating)],
     ["Duration", totalEpisodes ? "Episode length varies" : "-"]
   ];
-  return <div className="anime-watch-detail template-detail-page"><section className="anime-template-hero"><FastImage className="anime-template-bg" src={anime.banner || anime.poster} alt="" eager /><div className="anime-template-overlay" /><button className="template-watch-top" disabled={!firstEpisode} onClick={() => firstEpisode && startWatch(firstEpisode.id)}><img src={iconUrls.play} alt="" />Watch</button><div className="anime-template-hero-content"><FastImage className="template-poster" src={anime.poster} alt={anime.title} eager /><div className="template-title-block"><h1>{anime.title}</h1><div className="template-rating"><span>★</span><strong>{anime.rating}</strong></div><div className="template-actions"><button onClick={() => addUserList("watching", anime.id)}>Watching</button><button onClick={() => addUserList("toWatch", anime.id)}>To Watch</button><button className={watched ? "active" : ""} onClick={() => { setWatched(!watched); addUserList("watched", anime.id); }}>Watched</button><button className="template-collection" onClick={() => saveToCollection(anime.id)}>Add to Collection</button></div></div></div></section><div className="template-poster-spacer" /><section className="template-content"><div className="detail-tabs template-tabs">{(["overview", "characters", "staff"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "characters" ? "Characters" : item[0].toUpperCase() + item.slice(1)}</button>)}</div><div className="template-tab-content">{tab === "overview" && <div className="template-overview"><aside className="template-details"><h3>Details</h3>{detailRows.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</aside><section className="template-description"><h3>Description</h3>{(anime.synopsis || "No description has been added yet.").split(/\n\s*\n/).map((paragraph, index) => <p key={index}>{paragraph}</p>)}</section></div>}{tab === "characters" && <TemplateCreditGrid title="Characters" items={characters} empty="No characters synced yet. Use AniList or MAL sync in Admin." />}{tab === "staff" && <TemplateCreditGrid title="Staff" items={staff} empty="No staff synced yet. Use AniList or MAL sync in Admin." />}</div><section className="template-special"><h3>Special For You</h3><div className="template-carousel">{related.map((a) => <button key={a.id} className="template-anime-card" onClick={() => go("anime", a.id)}><FastImage src={a.poster} alt={a.title} /><strong>{a.title}</strong><span>{a.year} - {(a.genres?.[0] || a.genre)}</span></button>)}</div></section></section></div>;
+  return (
+    <div className="anime-watch-detail template-detail-page">
+      <section className="anime-template-hero">
+        <FastImage className="anime-template-bg" src={anime.banner || anime.poster} alt="" eager />
+        <div className="anime-template-overlay" />
+        <div className="anime-template-hero-content">
+          <FastImage className="template-poster" src={anime.poster} alt={anime.title} eager />
+          <div className="template-title-block">
+            <h1>{anime.title}</h1>
+            <div className="template-rating"><span>&#9733;</span><strong>{anime.rating}</strong></div>
+            <div className="template-actions template-actions-row">
+              <button className="template-watch-left" disabled={!firstEpisode} onClick={() => firstEpisode && startWatch(firstEpisode.id)}>
+                <img src={iconUrls.play} alt="" />Watch
+              </button>
+              <div className="template-status-group">
+                <button className={isWatching ? "active" : ""} onClick={() => addUserList("watching", anime.id)}>Watching</button>
+                <button className={isToWatch ? "active" : ""} onClick={() => addUserList("toWatch", anime.id)}>To Watch</button>
+                <button className={isWatched ? "active" : ""} onClick={() => addUserList("watched", anime.id)}>Watched</button>
+              </div>
+              <button className="template-collection" onClick={() => saveToCollection(anime.id)}>Add to Collection</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div className="template-poster-spacer" />
+      <section className="template-content">
+        <div className="detail-tabs template-tabs">{(["overview", "characters", "staff"] as const).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "characters" ? "Characters" : item[0].toUpperCase() + item.slice(1)}</button>)}</div>
+        <div className="template-tab-content">
+          {tab === "overview" && <div className="template-overview"><aside className="template-details"><h3>Details</h3>{detailRows.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</aside><section className="template-description"><h3>Description</h3>{(anime.synopsis || "No description has been added yet.").split(/\n\s*\n/).map((paragraph, index) => <p key={index}>{paragraph}</p>)}</section></div>}
+          {tab === "characters" && <TemplateCreditGrid title="Characters" items={characters} empty="No characters synced yet. Use AniList or MAL sync in Admin." />}
+          {tab === "staff" && <TemplateCreditGrid title="Staff" items={staff} empty="No staff synced yet. Use AniList or MAL sync in Admin." />}
+        </div>
+        <RecoRail title="Special For You" animes={related} go={go} />
+      </section>
+    </div>
+  );
+}
+
+// Horizontal rail with hidden scrollbar + arrow buttons + hover-to-scroll
+function RecoRail({ title, animes, go }: { title: string; animes: Anime[]; go: (p: Page, id?: string) => void }) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollByAmount = (dir: 1 | -1) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(280, el.clientWidth * 0.8), behavior: "smooth" });
+  };
+  const onWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    // Only hijack vertical wheel into horizontal when the cursor is inside this rail
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault();
+      const el = scrollRef.current;
+      if (el) el.scrollLeft += e.deltaY;
+    }
+  };
+  if (!animes.length) return null;
+  return (
+    <section className="template-special reco-rail">
+      <div className="reco-rail-head">
+        <h3>{title}</h3>
+        <div className="reco-rail-arrows">
+          <button type="button" className="reco-arrow" onClick={() => scrollByAmount(-1)} aria-label="Scroll left">&lt;</button>
+          <button type="button" className="reco-arrow" onClick={() => scrollByAmount(1)} aria-label="Scroll right">&gt;</button>
+        </div>
+      </div>
+      <div className="template-carousel reco-scroll" ref={scrollRef} onWheel={onWheel}>
+        {animes.map((a) => (
+          <button key={a.id} className="template-anime-card" onClick={() => go("anime", a.id)}>
+            <FastImage src={a.poster} alt={a.title} />
+            <strong>{a.title}</strong>
+            <span>{a.year} - {(a.genres?.[0] || a.genre)}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 function CreditMini({ credit }: { credit: AnimeCredit }) {
@@ -1029,9 +1662,43 @@ function CreditGrid({ title, items, empty }: { title: string; items: AnimeCredit
   return <section className="credit-section"><h2>{title}</h2><div className="credit-grid">{items.map((credit) => <article className="credit-card" key={creditKey(credit)}><FastImage src={credit.image || fallbackImage} alt={credit.name} /><div><h3>{credit.name}</h3>{credit.nativeName && <small>{credit.nativeName}</small>}<strong>{credit.role || "Credit"}</strong>{credit.description && <p>{credit.description}</p>}</div></article>)}</div></section>;
 }
 
+function useWindowWidth() {
+  const [width, setWidth] = useState(typeof window !== "undefined" ? window.innerWidth : 1200);
+  useEffect(() => {
+    const handleResize = () => setWidth(window.innerWidth);
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+  return width;
+}
+
 function TemplateCreditGrid({ title, items, empty }: { title: string; items: AnimeCredit[]; empty: string }) {
+  const width = useWindowWidth();
+  const cols = width <= 760 ? 3 : width <= 1100 ? 5 : 7;
+  const limit = cols * 2;
+  const [showAll, setShowAll] = useState(false);
   if (!items.length) return <section className="template-credit-section"><h3>{title}</h3><p className="muted">{empty}</p></section>;
-  return <section className="template-credit-section"><h3>{title}</h3><div className="template-credit-grid">{items.map((credit) => <article className="template-credit-card" key={creditKey(credit)}><FastImage src={credit.image || fallbackImage} alt={credit.name} /><strong>{credit.name}</strong><span>{credit.role || credit.nativeName || "Credit"}</span></article>)}</div></section>;
+  const visibleItems = showAll ? items : items.slice(0, limit);
+  const hasMore = !showAll && items.length > limit;
+  return (
+    <section className="template-credit-section">
+      <h3>{title}</h3>
+      <div className="template-credit-grid">
+        {visibleItems.map((credit) => (
+          <article className="template-credit-card" key={creditKey(credit)}>
+            <FastImage src={credit.image || fallbackImage} alt={credit.name} />
+            <strong>{credit.name}</strong>
+            <span>{credit.role || credit.nativeName || "Credit"}</span>
+          </article>
+        ))}
+      </div>
+      {hasMore && (
+        <div className="home-show-more-wrap">
+          <button className="home-show-more" onClick={() => setShowAll(true)}>Show More</button>
+        </div>
+      )}
+    </section>
+  );
 }
 
 function EpisodeList({ anime, startWatch }: { anime: Anime; startWatch: (episodeId: string) => void }) {
@@ -1330,7 +1997,8 @@ function AuthModal({ mode, users, emailConfig, close, switchMode, login, signup 
   const [useTwoFactor, setUseTwoFactor] = useState(false);
   const [localError, setLocalError] = useState("");
   const emailRequireOtp = emailConfig.enabled && emailConfig.requireOtp;
-  const needsTwoFactor = mode === "login" && users.find((user) => user.email.toLowerCase() === email.toLowerCase())?.twoFactorEnabled;
+  const needsTwoFactor = mode === "login" && users.find((user) => user.email.toLowerCase() === email.toLowerCase() || user.username.toLowerCase() === email.toLowerCase())?.twoFactorEnabled;
+  const usernameTaken = mode === "signup" && username.trim().length > 0 && users.some((u) => u.username.toLowerCase() === username.trim().toLowerCase());
   const beginOtp = async () => {
     try {
       const response = await fetch("/api/email/send-otp", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, purpose: mode, config: emailConfig }) });
@@ -1350,7 +2018,8 @@ function AuthModal({ mode, users, emailConfig, close, switchMode, login, signup 
   const submit = async () => {
     setLocalError("");
     if (mode === "signup") {
-      if (!validUsername(username.trim())) return setLocalError("Username can only use lowercase letters, dot, and underscore.");
+      if (!validUsername(username.trim())) return setLocalError("Username can only use lowercase letters, numbers, dot, and underscore.");
+      if (usernameTaken) return setLocalError("Username is Already Taken.");
       if (emailRequireOtp && !otpMode) return void beginOtp();
       if (emailRequireOtp) {
         try { await verifyOtp(); } catch (error) { return setLocalError(error instanceof Error ? error.message : "Wrong OTP."); }
@@ -1363,46 +2032,137 @@ function AuthModal({ mode, users, emailConfig, close, switchMode, login, signup 
     if (otpMode && !useTwoFactor) {
       try { await verifyOtp(); } catch (error) { return setLocalError(error instanceof Error ? error.message : "Wrong OTP."); }
     }
-    if (otpMode && useTwoFactor && !/^\d{6}$/.test(otp)) return setLocalError("Enter a valid 6 digit authenticator code.");
+    if (otpMode && useTwoFactor) {
+      if (!/^\d{6}$/.test(otp)) return setLocalError("Enter a valid 6 digit authenticator code.");
+      // Verify the TOTP code against the user's stored secret via the server.
+      const targetUser = users.find((u) => u.email.toLowerCase() === email.toLowerCase() || u.username.toLowerCase() === email.toLowerCase());
+      const secret = targetUser?.twoFactorSecret || "";
+      if (!secret) return setLocalError("2FA is not set up for this account.");
+      try {
+        const response = await fetch("/api/2fa/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ secret, token: otp })
+        });
+        const json = await response.json();
+        if (!response.ok || !json.ok) throw new Error(json.error || "Wrong authenticator code.");
+      } catch (error) {
+        return setLocalError(error instanceof Error ? error.message : "2FA verify failed.");
+      }
+    }
     const error = await login(email, password);
     if (error) setLocalError(error);
   };
-  return <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) close(); }}><div className="modal auth-modal"><button className="modal-close" onClick={close}>x</button><h2>{mode === "login" ? "Log In" : "Create Account"}</h2>{localError && <div className={localError.includes("sent") ? "inline-status success" : "inline-status error"}>{localError}</div>}<label className="field"><span>Email</span><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>{mode === "signup" && <><label className="field"><span>Username</span><input value={username} onChange={(e) => setUsername(e.target.value.toLowerCase())} placeholder="lowercase_letters.only" /></label><label className="field"><span>Full name / nickname</span><input value={fullName} onChange={(e) => setFullName(e.target.value)} /></label></>}<label className="field"><span>Password</span><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>{otpMode && <><label className="field"><span>{useTwoFactor ? "2FA code" : "Email code"}</span><input value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 digit code" /></label>{needsTwoFactor && <button className="btn-ghost" onClick={() => { setUseTwoFactor(!useTwoFactor); setOtp(""); }}>{useTwoFactor ? "Use email verification" : "Try another way: Use 2 Factor Authentication"}</button>}</>}<button className="btn-primary full" onClick={submit}>{otpMode ? "Verify" : mode === "login" ? "Log In" : "Sign Up"}</button><button className="btn-ghost" onClick={switchMode}>{mode === "login" ? "Need an account?" : "Already have an account?"}</button></div></div>;
+  return <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) close(); }}><div className="modal auth-modal"><button className="modal-close" onClick={close}>x</button><h2>{mode === "login" ? "Log In" : "Create Account"}</h2>{localError && <div className={localError.includes("sent") ? "inline-status success" : "inline-status error"}>{localError}</div>}{mode === "signup" ? <><label className="field"><span>Email</span><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label><label className="field"><span>Full name</span><input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Your display name" /></label><label className="field"><span>Username</span><input value={username} onChange={(e) => setUsername(e.target.value.toLowerCase())} placeholder="letters, numbers, dots only" />{usernameTaken && <span style={{ color: "#ef4444", fontSize: "12px", marginTop: "4px", display: "block" }}>Username is Already Taken</span>}</label><label className="field"><span>Password</span><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label></> : <><label className="field"><span>Email/username</span><input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com or your_username" /></label><label className="field"><span>Password</span><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label></>}{otpMode && <><label className="field"><span>{useTwoFactor ? "2FA code" : "Email code"}</span><input value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 digit code" /></label>{needsTwoFactor && <button className="btn-ghost" onClick={() => { setUseTwoFactor(!useTwoFactor); setOtp(""); }}>{useTwoFactor ? "Use email verification" : "Try another way: Use 2 Factor Authentication"}</button>}</>}<button className="btn-primary full" onClick={submit}>{otpMode ? "Verify" : mode === "login" ? "Log In" : "Sign Up"}</button><button className="btn-ghost" onClick={switchMode}>{mode === "login" ? "Need an account?" : "Already have an account?"}</button></div></div>;
 }
 
 function ImageCropModal({ src, aspect, onDone, onClose }: { src: string; aspect: number; onDone: (url: string) => void; onClose: () => void }) {
+  const imageRef = useRef<HTMLImageElement | null>(null);
+  const cropperRef = useRef<any | null>(null);
   const isGif = src.startsWith("data:image/gif") || src.toLowerCase().includes(".gif");
-  const [zoom, setZoom] = useState(1);
-  const [x, setX] = useState(50);
-  const [y, setY] = useState(50);
-  const save = () => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => {
-      const sourceAspect = img.width / img.height;
-      const width = sourceAspect >= aspect ? img.width : Math.round(img.height * aspect);
-      const height = Math.round(width / aspect);
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      const scale = Math.max(width / img.width, height / img.height) * zoom;
-      const drawW = img.width * scale;
-      const drawH = img.height * scale;
-      const dx = (width - drawW) * (x / 100);
-      const dy = (height - drawH) * (y / 100);
-      ctx.drawImage(img, dx, dy, drawW, drawH);
-      onDone(canvas.toDataURL("image/png", 1));
-      onClose();
+  const [ready, setReady] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!imageRef.current) return;
+    let canceled = false;
+    // Destroy any previous instance so we can re-init cleanly when src changes.
+    try { cropperRef.current?.destroy?.(); } catch {}
+    cropperRef.current = null;
+    setReady(false);
+
+    const cropper = new Cropper(imageRef.current, {
+      aspectRatio: aspect,
+      viewMode: 1,
+      background: false,
+      autoCropArea: 0.9,
+      responsive: true,
+      restore: false,
+      guides: false,
+      highlight: false,
+      movable: true,
+      zoomable: true,
+      rotatable: false,
+      scalable: false,
+      ready: () => { if (!canceled) setReady(true); }
+    });
+    cropperRef.current = cropper;
+
+    return () => {
+      canceled = true;
+      try { cropper.destroy?.(); } catch {}
+      cropperRef.current = null;
     };
-    img.onerror = () => {
-      onDone(src);
-      onClose();
-    };
-    img.src = src;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [src, aspect]);
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const cropper = cropperRef.current;
+      if (!cropper) {
+        onDone(src);
+        onClose();
+        return;
+      }
+
+      // Animated GIF: re-encode a cropped animated GIF so animation is preserved.
+      if (isGif) {
+        try {
+          const data = cropper.getData(); // natural-pixel crop rect
+          const croppedUrl = await cropAnimatedGif(src, {
+            x: data.x,
+            y: data.y,
+            width: data.width,
+            height: data.height,
+          });
+          onDone(croppedUrl);
+          onClose();
+          return;
+        } catch (err) {
+          console.error("GIF crop failed, falling back to original", err);
+          onDone(src);
+          onClose();
+          return;
+        }
+      }
+
+      const maxWidth = 1600;
+      const canvas = cropper.getCroppedCanvas({ maxWidth, imageSmoothingEnabled: true, imageSmoothingQuality: "high" });
+      if (canvas && canvas instanceof HTMLCanvasElement) {
+        const dataUrl = canvas.toDataURL("image/png");
+        onDone(dataUrl);
+        onClose();
+      } else {
+        onDone(src);
+        onClose();
+      }
+    } finally {
+      setSaving(false);
+    }
   };
-  return <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}><div className="modal crop-modal"><button className="modal-close" onClick={onClose}>x</button><h2>Crop image</h2>{isGif && <p className="muted">GIF animation stays perfect if you use original. Cropping converts it to a still PNG.</p>}<div className="crop-frame" style={{ aspectRatio: String(aspect) }}><img src={src} alt="" style={{ transform: `translate(${50 - x}%, ${50 - y}%) scale(${zoom})` }} /></div><label className="field"><span>Zoom</span><input type="range" min="1" max="3" step="0.05" value={zoom} onChange={(e) => setZoom(Number(e.target.value))} /></label><label className="field"><span>Horizontal</span><input type="range" min="0" max="100" value={x} onChange={(e) => setX(Number(e.target.value))} /></label><label className="field"><span>Vertical</span><input type="range" min="0" max="100" value={y} onChange={(e) => setY(Number(e.target.value))} /></label><div className="admin-actions"><button className="btn-primary" onClick={save}>Use Cropped Image</button><button className="btn-outline" onClick={() => { onDone(src); onClose(); }}>Use Original Quality</button></div></div></div>;
+
+  return (
+    <div className="modal-overlay crop-modal-overlay-premium" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal crop-modal crop-modal-premium">
+        <button className="modal-close" onClick={onClose}>x</button>
+        <h2>Crop image</h2>
+        {isGif && <p className="muted crop-modal-note">Animated GIF detected — the cropped GIF will keep its animation.</p>}
+        <div className="crop-premium-frame">
+          {/* The source img is hidden via .crop-premium-source-img (opacity:0) BEFORE cropperjs
+              initializes. Once cropperjs wraps it, the original is moved inside .cropper-container
+              and cropperjs adds its own .cropper-hide class. The new visible image inside
+              .cropper-canvas is NOT a direct child of .crop-premium-frame, so the opacity:0
+              rule below does NOT affect it. */}
+          <img ref={imageRef} src={src} alt="" className="crop-premium-source-img" />
+        </div>
+        <div className="admin-actions">
+          <button className="crop-premium-cut-btn" disabled={!ready || saving} onClick={save}>{saving ? "Saving..." : "Cut Image"}</button>
+          <button className="btn-outline" onClick={() => { onDone(src); onClose(); }}>Use Original Quality</button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function CropUpload({ label, aspect = 16 / 9, onDone }: { label: string; aspect?: number; onDone: (url: string) => void }) {
@@ -1410,19 +2170,24 @@ function CropUpload({ label, aspect = 16 / 9, onDone }: { label: string; aspect?
   const choose = (file?: File) => {
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => setSrc(String(reader.result));
+    reader.onload = () => {
+      const dataUrl = String(reader.result);
+      // Both static images and animated GIFs go through the crop modal.
+      // For GIFs, the modal preserves animation by re-encoding the cropped GIF.
+      setSrc(dataUrl);
+    };
     reader.readAsDataURL(file);
   };
-  return <><label className="field"><span>{label}</span><input type="file" accept="image/*" onChange={(e) => choose(e.target.files?.[0])} /></label>{src && <ImageCropModal src={src} aspect={aspect} onDone={onDone} onClose={() => setSrc("")} />}</>;
+  return <><label className="field"><span>{label}</span><input type="file" accept="image/*,image/gif" onChange={(e) => choose(e.target.files?.[0])} /></label>{src && <ImageCropModal src={src} aspect={aspect} onDone={onDone} onClose={() => setSrc("")} />}</>;
 }
 
-function CollectionModal({ data, commit, close }: { data: AppData; commit: (d: AppData) => void; close: () => void }) {
+function CollectionModal({ data, commit, close, ownerId }: { data: AppData; commit: (d: AppData) => void; close: () => void; ownerId?: string }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  return <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) close(); }}><div className="modal"><button className="modal-close" onClick={close}>x</button><h2>Create Playlist</h2><label className="field"><span>Title</span><input value={title} onChange={(e) => setTitle(e.target.value)} /></label><label className="field"><span>Description</span><textarea value={description} onChange={(e) => setDescription(e.target.value)} /></label><button className="btn-primary full" onClick={() => { if (!title.trim()) return; commit({ ...data, collections: [...data.collections, { id: makeId("collection"), title, description, animeIds: [] }] }); close(); }}>Create Playlist</button></div></div>;
+  return <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) close(); }}><div className="modal"><button className="modal-close" onClick={close}>x</button><h2>Create Playlist</h2><label className="field"><span>Title</span><input value={title} onChange={(e) => setTitle(e.target.value)} /></label><label className="field"><span>Description</span><textarea value={description} onChange={(e) => setDescription(e.target.value)} /></label><button className="btn-primary full" onClick={() => { if (!title.trim()) return; commit({ ...data, collections: [...data.collections, { id: makeId("collection"), title, description, animeIds: [], ownerId }] }); close(); }}>Create Playlist</button></div></div>;
 }
 
-function SaveToCollectionModal({ data, animeId, commit, close, setMessage }: { data: AppData; animeId: string; commit: (d: AppData) => void; close: () => void; setMessage: (v: string) => void }) {
+function SaveToCollectionModal({ data, animeId, commit, close, setMessage, ownerId }: { data: AppData; animeId: string; commit: (d: AppData) => void; close: () => void; setMessage: (v: string) => void; ownerId?: string }) {
   const anime = data.animes.find((a) => a.id === animeId);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -1439,7 +2204,7 @@ function SaveToCollectionModal({ data, animeId, commit, close, setMessage }: { d
   };
   const createAndSave = () => {
     if (!title.trim()) return;
-    commit({ ...data, collections: [...data.collections, { id: makeId("collection"), title, description, animeIds: [animeId] }] });
+    commit({ ...data, collections: [...data.collections, { id: makeId("collection"), title, description, animeIds: [animeId], ownerId }] });
     setMessage("Created playlist and saved anime.");
     setTitle("");
     setDescription("");
@@ -1451,7 +2216,10 @@ function Gate() {
   return <div className="page-shell empty-state"><h1>Log in required</h1><p>Please log in to use this page.</p></div>;
 }
 
-function EmptyContent({ title, text, centered = false }: { title: string; text: string; centered?: boolean }) {
+function EmptyContent({ title, text, centered = false, home = false }: { title: string; text: string; centered?: boolean; home?: boolean }) {
+  if (home) {
+    return <div className="home-empty-state"><h1>{title}</h1><p>{text}</p></div>;
+  }
   return <div className={`${centered ? "empty-center" : "page-shell"} empty-state`}><h1>{title}</h1><p>{text}</p></div>;
 }
 
@@ -1460,7 +2228,7 @@ function NoAdminAccess({ go }: { go: (p: Page, id?: string) => void }) {
 }
 
 function Footer({ settings, go }: { settings: SiteSettings; go: (p: Page, id?: string) => void }) {
-  return <footer className="footer"><span>Copyright 2026 {settings.footerText || `${settings.siteName || "Anisaw"}.com`}</span><div className="footer-basic-links"><button onClick={() => go("terms")}>Terms & Privacy</button><a>Contacts</a></div><div className="footer-socials">{settings.footerLinks.filter((link) => link.enabled && link.url).map((link) => <a key={link.id} href={link.url} target="_blank" aria-label={link.label} title={link.label}><img src={footerIcons[link.id]} alt="" /></a>)}</div></footer>;
+  return <footer className="footer"><span>Copyright 2026 {settings.footerText || `${settings.siteName || "Anisaw"}.com`}</span><div className="footer-basic-links"><button onClick={() => go("terms")}>Terms & Privacy</button></div><div className="footer-socials">{settings.footerLinks.filter((link) => link.enabled && link.url).map((link) => <a key={link.id} href={link.url} target="_blank" aria-label={link.label} title={link.label}><img src={footerIcons[link.id]} alt="" /></a>)}</div></footer>;
 }
 
 function InlineMarkdown({ text }: { text: string }) {
@@ -1536,12 +2304,85 @@ function Admin({ data, commit, currentUser, allowed, setMessage }: { data: AppDa
   return <div className="admin-page"><aside className="admin-sidebar"><h1>Admin</h1><small>Secret owner console</small><button className={tab === "dashboard" ? "active" : ""} onClick={() => openAdminTab("dashboard")}>Dashboard</button><button className={tab === "users" ? "active" : ""} onClick={() => openAdminTab("users")}>Users</button><button className={tab === "anime" ? "active" : ""} onClick={() => openAdminTab("anime")}>Anime List</button><button className={tab === "add" ? "active" : ""} onClick={makeNewAnime}>Add Anime</button><button className={tab === "news" ? "active" : ""} onClick={() => openAdminTab("news")}>News</button><button className={tab === "hero" ? "active" : ""} onClick={() => openAdminTab("hero")}>Hero Banner</button><button className={tab === "ads" ? "active" : ""} onClick={() => openAdminTab("ads")}>Ads</button><button className={tab === "database" ? "active" : ""} onClick={() => openAdminTab("database")}>Database</button><button className={tab === "discord" ? "active" : ""} onClick={() => openAdminTab("discord")}>Discord Bot</button><button className={tab === "email" ? "active" : ""} onClick={() => openAdminTab("email")}>Email</button>{canManageApis(currentUser?.role) && <button className={tab === "api" ? "active" : ""} onClick={() => openAdminTab("api")}>API Keys</button>}<button className={tab === "footer" ? "active" : ""} onClick={() => openAdminTab("footer")}>Footer</button><button className={tab === "termsAdmin" ? "active" : ""} onClick={() => openAdminTab("termsAdmin")}>Terms</button><button className={tab === "aniAi" ? "active" : ""} onClick={() => openAdminTab("aniAi")}>Ani Ai</button><button className={tab === "site" ? "active" : ""} onClick={() => openAdminTab("site")}>Site Settings</button><button className={tab === "audit" ? "active" : ""} onClick={() => openAdminTab("audit")}>Audit Logs</button></aside><section className="admin-editor">{tab === "dashboard" && <AdminDashboard data={data} />}{tab === "users" && <UsersAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "site" && <SiteSettingsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Site Settings", "Updated site settings"))} setMessage={setMessage} />}{tab === "footer" && <FooterAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Footer", "Updated footer settings"))} setMessage={setMessage} />}{tab === "termsAdmin" && <TermsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Terms", "Updated terms page"))} setMessage={setMessage} />}{tab === "aniAi" && <AniAiAdmin data={data} commit={commit} currentUser={currentUser} setMessage={setMessage} />}{tab === "ads" && <AdsAdmin data={data} commit={(next) => { void commit(withAudit(next, currentUser, "settings:edit", "Ads", "Updated ad settings")); setMessage("Saved changes successfully."); }} />}{tab === "database" && <DatabaseAdmin data={data} commit={(next) => { void commit(withAudit(next, currentUser, "settings:edit", "Database", "Updated database settings")); setMessage("Saved changes successfully."); }} />}{tab === "discord" && <DiscordAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "discord:edit", "Discord Bot", "Updated Discord bot settings"))} />}{tab === "email" && <EmailAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "email:edit", "Email", "Updated email settings"))} setMessage={setMessage} />}{tab === "api" && <ApiAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "news" && <NewsAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "hero" && <HeroBannerAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Hero Banner", "Updated hero banner"))} setMessage={setMessage} />}{tab === "audit" && <AuditLogsAdmin data={data} />}{tab === "anime" && <><div className="admin-section-head"><div><h2>Anime List</h2><p>Search, edit, or delete titles.</p></div><button className="btn-primary" onClick={makeNewAnime}>Add Anime</button></div><label className="field"><span>Search anime</span><input value={searchAnime} onChange={(e) => setSearchAnime(e.target.value)} placeholder="Title or genre" /></label><div className="admin-anime-layout"><div className="admin-anime-list">{visibleAnime.map((a) => <button key={a.id} className={a.id === draft.id ? "active" : ""} onClick={() => setSelectedId(a.id)}><img src={a.poster} alt="" /><span><strong>{a.title}</strong><small>{(a.genres?.length ? a.genres : [a.genre]).join(", ")} - {a.seasons.length} season(s)</small></span></button>)}</div><div><AnimeForm draft={draft} setDraft={setDraft} /><div className="admin-actions"><button className="btn-primary" onClick={saveAnime}>Save Changes</button><button className="danger" onClick={() => delAnime()}>Delete Anime</button></div><SeasonManager anime={draft} setAnime={setDraft} /></div></div></>}{tab === "add" && <><div className="admin-section-head"><div><h2>Add Anime</h2><p>Use AniList ID for metadata sync, then add streams/seasons as needed.</p></div></div><AnimeForm draft={draft} setDraft={setDraft} /><div className="admin-actions"><button className="btn-primary" onClick={saveAnime}>Create Anime</button><button className="btn-outline" onClick={makeNewAnime}>Clear Form</button></div><SeasonManager anime={draft} setAnime={setDraft} /></>}</section></div>;
 }
 
+// Theme color presets removed — site settings no longer exposes color pickers.
+// All theme configuration is now non-color (fonts, layout, spacing, shadows, etc.).
+
 function SiteSettingsAdmin({ data, commit, setMessage }: { data: AppData; commit: (d: AppData) => void; setMessage: (v: string) => void }) {
   const [draft, setDraft] = useState<SiteSettings>(data.settings);
   useEffect(() => setDraft(data.settings), [data.settings]);
   const set = (patch: Partial<SiteSettings>) => setDraft({ ...draft, ...patch });
-  const save = () => { commit({ ...data, settings: { ...draft, siteName: draft.siteName || "Anisaw", accentColor: draft.accentColor || "#4ade80" } }); setMessage("Saved changes successfully."); };
-  return <div><div className="admin-section-head"><div><h2>Site Settings</h2><p>Change the website name, name color, theme color, and favicon anytime.</p></div></div><div className="site-settings-grid"><section className="admin-panel"><h3>Brand</h3><label className="field"><span>Website name</span><input value={draft.siteName} onChange={(e) => set({ siteName: e.target.value })} placeholder="Anisaw" /></label><label className="field"><span>Name color</span><div className="color-row"><input type="color" value={draft.siteNameColor} onChange={(e) => set({ siteNameColor: e.target.value })} /><input value={draft.siteNameColor} onChange={(e) => set({ siteNameColor: e.target.value })} placeholder="#ffffff" /></div></label><label className="field"><span>Theme color</span><div className="color-row"><input type="color" value={draft.accentColor} onChange={(e) => set({ accentColor: e.target.value })} /><input value={draft.accentColor} onChange={(e) => set({ accentColor: e.target.value })} placeholder="#4ade80" /></div></label><label className="field"><span>Favicon link</span><input value={draft.faviconUrl} onChange={(e) => set({ faviconUrl: e.target.value })} placeholder="https://.../favicon.png" /></label><CropUpload label="Upload favicon" aspect={1} onDone={(url) => set({ faviconUrl: url, appIconUrl: draft.appIconUrl || url })} /><label className="field"><span>PWA app icon link</span><input value={draft.appIconUrl} onChange={(e) => set({ appIconUrl: e.target.value })} placeholder="https://.../app-icon.png" /></label><CropUpload label="Upload PWA app icon" aspect={1} onDone={(url) => set({ appIconUrl: url })} /><button className="btn-primary full" onClick={save}>Save Site Settings</button></section><section className="admin-panel"><h3>Preview</h3><div className={`site-preview hero-preview hero-preview-${draft.heroBannerSize || "leaderboard"}`}><div className="site-preview-hero" style={{ backgroundImage: `url(${draft.heroBannerUrl || data.animes.find((anime) => anime.id === draft.heroAnimeId)?.banner || data.animes[0]?.banner || data.animes[0]?.poster || ""})` }} /><div><strong style={{ color: draft.siteNameColor }}>{draft.siteName || "Anisaw"}</strong><span style={{ color: draft.accentColor }}>Live theme preview</span></div></div></section></div></div>;
+  const save = () => { commit({ ...data, settings: { ...draft, siteName: draft.siteName || "Anisaw" } }); setMessage("Saved changes successfully."); };
+  const heroImage = draft.heroBannerUrl
+    || data.animes.find((anime) => anime.id === draft.heroAnimeId)?.banner
+    || data.animes[0]?.banner
+    || data.animes[0]?.poster
+    || "";
+  const heroAnime = data.animes.find((anime) => anime.id === draft.heroAnimeId) ?? data.animes[0];
+  return (
+    <div>
+      <div className="admin-section-head">
+        <div>
+          <h2>Site Settings</h2>
+          <p>Change the website name, brand assets, and configure the theme layout (no colors).</p>
+        </div>
+      </div>
+      <div className="site-settings-grid">
+        <section className="admin-panel">
+          <h3>Brand</h3>
+          <label className="field"><span>Website name</span><input value={draft.siteName} onChange={(e) => set({ siteName: e.target.value })} placeholder="Anisaw" /></label>
+          <label className="field"><span>Favicon link</span><input value={draft.faviconUrl} onChange={(e) => set({ faviconUrl: e.target.value })} placeholder="https://.../favicon.png" /></label>
+          <CropUpload label="Upload favicon" aspect={1} onDone={(url) => set({ faviconUrl: url, appIconUrl: draft.appIconUrl || url })} />
+          <label className="field"><span>PWA app icon link</span><input value={draft.appIconUrl} onChange={(e) => set({ appIconUrl: e.target.value })} placeholder="https://.../app-icon.png" /></label>
+          <CropUpload label="Upload PWA app icon" aspect={1} onDone={(url) => set({ appIconUrl: url })} />
+          <button className="btn-primary full" onClick={save}>Save Site Settings</button>
+        </section>
+        <section className="admin-panel">
+          <h3>Theme Configuration</h3>
+          <p className="muted" style={{ marginBottom: 14 }}>Set the brand colors for the site name and theme accent.</p>
+
+          <label className="field">
+            <span>Website name color</span>
+            <input
+              type="color"
+              value={draft.siteNameColor || "#ffffff"}
+              onChange={(e) => set({ siteNameColor: e.target.value })}
+            />
+          </label>
+
+          <label className="field">
+            <span>Theme color</span>
+            <input
+              type="color"
+              value={draft.accentColor || "#4ade80"}
+              onChange={(e) => set({ accentColor: e.target.value })}
+            />
+          </label>
+
+          <button className="btn-primary full" onClick={save}>OK</button>
+        </section>
+        <section className="admin-panel">
+          <h3>Preview</h3>
+          <div className="admin-preview-wrap">
+            <div className={`home-hero hero-size-${draft.heroBannerSize || "leaderboard"} admin-hero-preview`}>
+              <div className="home-hero-bg" style={{ backgroundImage: `url(${heroImage})`, filter: `brightness(${(draft.heroBrightness ?? 68) / 100})` }} />
+              <div className="home-hero-overlay" />
+              <div className="home-hero-content">
+                <h1>{heroAnime?.title || (draft.siteName || "Anisaw")}</h1>
+                <div className="hero-btns">
+                  <button className="btn-primary">Watch</button>
+                  <button className="btn-outline">To Watch</button>
+                </div>
+              </div>
+            </div>
+            <div className="admin-preview-meta">
+              <strong>{draft.siteName || "Anisaw"}</strong>
+              <span>Density: {draft.layoutDensity} · Radius: {draft.cardCornerRadius} · Cols: {draft.gridColumnsDesktop}</span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
 }
 
 function HeroBannerAdmin({ data, commit, setMessage }: { data: AppData; commit: (d: AppData) => void; setMessage: (v: string) => void }) {
@@ -1576,7 +2417,41 @@ function HeroBannerAdmin({ data, commit, setMessage }: { data: AppData; commit: 
     commit({ ...data, settings: { ...draft, heroBanners: banners, heroAnimeId: first?.animeId ?? "", heroBannerUrl: first?.imageUrl ?? "" } });
     setMessage("Saved changes successfully.");
   };
-  return <div><div className="admin-section-head"><div><h2>Hero Banner</h2><p>Add up to 10 full-width hero banners. They rotate every 3-5 seconds.</p></div><div className="admin-actions"><button className="btn-outline" onClick={addBanner}>Add Banner</button><button className="btn-primary" onClick={save}>Save Hero Banners</button></div></div><div className="admin-anime-layout"><section className="admin-panel"><label className="field"><span>Banner slots</span><select value={selectedBanner?.id ?? ""} onChange={(e) => setSelectedBannerId(e.target.value)}>{draft.heroBanners.map((banner, index) => <option key={banner.id} value={banner.id}>Banner {index + 1}</option>)}</select></label><div className="site-settings-grid"><label className="field"><span>Rotation seconds</span><select value={String(draft.heroRotationSeconds || 4)} onChange={(e) => setDraft({ ...draft, heroRotationSeconds: Number(e.target.value) })}><option value="3">3 seconds</option><option value="4">4 seconds</option><option value="5">5 seconds</option></select></label><label className="field"><span>Brightness</span><input type="range" min="30" max="100" value={draft.heroBrightness ?? 68} onChange={(e) => setDraft({ ...draft, heroBrightness: Number(e.target.value) })} /></label></div><label className="field"><span>Banner height</span><select value={draft.heroBannerSize || "leaderboard"} onChange={(e) => setDraft({ ...draft, heroBannerSize: e.target.value as SiteSettings["heroBannerSize"] })}><option value="leaderboard">Short Hero</option><option value="large-mobile">Mobile Hero</option><option value="medium-rectangle">Medium Hero</option><option value="large-rectangle">Large Hero</option><option value="half-page">Tall Hero</option></select></label><label className="field"><span>Search anime for this banner</span><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Anime title or genre" /></label><div className="admin-anime-list">{visibleAnime.map((anime) => <button key={anime.id} className={anime.id === selectedBanner?.animeId ? "active" : ""} onClick={() => updateBanner({ animeId: anime.id })}><img src={anime.poster} alt="" /><span><strong>{anime.title}</strong><small>{anime.genre}</small></span></button>)}</div>{draft.heroBanners.length > 1 && <button className="danger full" onClick={removeBanner}>Delete Selected Banner</button>}</section><section className="admin-panel"><h3>{selectedAnime?.title ?? "Hero media"}</h3><label className="field"><span>Image / GIF link</span><input value={selectedBanner?.imageUrl ?? ""} onChange={(e) => updateBanner({ imageUrl: e.target.value })} placeholder="https://.../banner.gif" /></label><CropUpload label="Upload image / GIF" aspect={16 / 9} onDone={(url) => updateBanner({ imageUrl: url })} /><button type="button" className={`site-preview hero-preview hero-preview-${draft.heroBannerSize || "leaderboard"}`} onClick={() => previewImage && setCropSrc(previewImage)}><div className="site-preview-hero" style={{ backgroundImage: `url(${previewImage})`, filter: `brightness(${(draft.heroBrightness ?? 68) / 100})` }} /><div><strong>{selectedAnime?.title ?? "No anime selected"}</strong><span>Banner {Math.max(1, draft.heroBanners.findIndex((banner) => banner.id === selectedBanner?.id) + 1)} preview - click to crop</span></div></button>{cropSrc && <ImageCropModal src={cropSrc} aspect={16 / 9} onDone={(url) => updateBanner({ imageUrl: url })} onClose={() => setCropSrc("")} />}<p className="muted">Use Original Quality keeps your uploaded file as-is. Cropping keeps the source resolution instead of shrinking to 1200px.</p></section></div></div>;
+  return <div><div className="admin-section-head"><div><h2>Hero Banner</h2><p>Add up to 10 full-width hero banners. They rotate every 3-5 seconds.</p></div><div className="admin-actions"><button className="btn-outline" onClick={addBanner}>Add Banner</button><button className="btn-primary" onClick={save}>Save Hero Banners</button></div></div><div className="admin-anime-layout"><section className="admin-panel"><label className="field"><span>Banner slots</span><select value={selectedBanner?.id ?? ""} onChange={(e) => setSelectedBannerId(e.target.value)}>{draft.heroBanners.map((banner, index) => <option key={banner.id} value={banner.id}>Banner {index + 1}</option>)}</select></label><div className="site-settings-grid"><label className="field"><span>Rotation seconds</span><select value={String(draft.heroRotationSeconds || 4)} onChange={(e) => setDraft({ ...draft, heroRotationSeconds: Number(e.target.value) })}><option value="3">3 seconds</option><option value="4">4 seconds</option><option value="5">5 seconds</option></select></label><label className="field"><span>Brightness</span><input type="range" min="30" max="100" value={draft.heroBrightness ?? 68} onChange={(e) => setDraft({ ...draft, heroBrightness: Number(e.target.value) })} /></label></div><label className="field"><span>Banner height</span><select value={draft.heroBannerSize || "leaderboard"} onChange={(e) => setDraft({ ...draft, heroBannerSize: e.target.value as SiteSettings["heroBannerSize"] })}><option value="leaderboard">Short Hero</option><option value="large-mobile">Mobile Hero</option><option value="medium-rectangle">Medium Hero</option><option value="large-rectangle">Large Hero</option><option value="half-page">Tall Hero</option></select></label><label className="field"><span>Search anime for this banner</span><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Anime title or genre" /></label><div className="admin-anime-list">{visibleAnime.map((anime) => <button key={anime.id} className={anime.id === selectedBanner?.animeId ? "active" : ""} onClick={() => updateBanner({ animeId: anime.id })}><img src={anime.poster} alt="" /><span><strong>{anime.title}</strong><small>{anime.genre}</small></span></button>)}</div>{draft.heroBanners.length > 1 && <button className="danger full" onClick={removeBanner}>Delete Selected Banner</button>}</section><section className="admin-panel"><h3>{selectedAnime?.title ?? "Hero media"}</h3><label className="field"><span>Image / GIF link</span><input value={selectedBanner?.imageUrl ?? ""} onChange={(e) => updateBanner({ imageUrl: e.target.value })} placeholder="https://.../banner.gif" /></label><CropUpload label="Upload image / GIF" aspect={16 / 9} onDone={(url) => updateBanner({ imageUrl: url })} /><HeroPreview banners={draft.heroBanners} animes={data.animes} settings={draft} onPreviewClick={() => previewImage && setCropSrc(previewImage)} />{cropSrc && <ImageCropModal src={cropSrc} aspect={16 / 9} onDone={(url) => updateBanner({ imageUrl: url })} onClose={() => setCropSrc("")} />}<p className="muted">Use Original Quality keeps your uploaded file as-is. The preview above is rendered with the exact same hero height, brightness and rotation that visitors see on the homepage.</p></section></div></div>;
+}
+
+// Hero preview that mirrors the Home hero exactly: same .home-hero / .hero-size-* layout, real rotation, real dots.
+function HeroPreview({ banners, animes, settings, onPreviewClick }: { banners: { id: string; animeId: string; imageUrl: string }[]; animes: Anime[]; settings: SiteSettings; onPreviewClick: () => void }) {
+  const valid = banners.filter((b) => b.imageUrl || animes.some((a) => a.id === b.animeId));
+  const [index, setIndex] = useState(0);
+  useEffect(() => {
+    if (valid.length <= 1) return;
+    const timer = window.setInterval(() => setIndex((i) => (i + 1) % valid.length), Math.max(3, Math.min(5, settings.heroRotationSeconds || 4)) * 1000);
+    return () => window.clearInterval(timer);
+  }, [valid.length, settings.heroRotationSeconds]);
+  if (!valid.length) {
+    return <div className={`home-hero hero-size-${settings.heroBannerSize || "leaderboard"} admin-hero-preview`}><div className="home-hero-bg" style={{ filter: `brightness(${(settings.heroBrightness ?? 68) / 100})` }} /><div className="home-hero-overlay" /><div className="home-hero-content"><h1>No banner selected</h1><div className="hero-btns"><button className="btn-outline">Pick an anime on the left</button></div></div></div>;
+  }
+  const banner = valid[index] ?? valid[0];
+  const anime = animes.find((a) => a.id === banner.animeId);
+  const imageUrl = banner.imageUrl || anime?.banner || anime?.poster || "";
+  return (
+    <div className="admin-hero-preview-wrap">
+      <div className={`home-hero hero-size-${settings.heroBannerSize || "leaderboard"} admin-hero-preview`} onClick={onPreviewClick} style={{ cursor: imageUrl ? "pointer" : "default" }}>
+        <div className="home-hero-bg" style={{ backgroundImage: `url(${imageUrl})`, filter: `brightness(${(settings.heroBrightness ?? 68) / 100})` }} />
+        <div className="home-hero-overlay" />
+        <div className="home-hero-content">
+          <h1>{anime?.title || "Untitled banner"}</h1>
+          <div className="hero-btns">
+            <button className="btn-primary">Watch</button>
+            <button className="btn-outline">To Watch</button>
+          </div>
+          {valid.length > 1 && <div className="hero-dots">{valid.map((item, i) => <button key={item.id} className={i === index ? "active" : ""} onClick={(e) => { e.stopPropagation(); setIndex(i); }} aria-label={`Banner ${i + 1}`} />)}</div>}
+        </div>
+      </div>
+      <p className="muted" style={{ marginTop: 8, fontSize: 12 }}>Showing banner {index + 1} of {valid.length}. Click the banner image to crop.</p>
+    </div>
+  );
 }
 function EmailAdmin({ data, commit, setMessage }: { data: AppData; commit: (d: AppData) => void; setMessage: (v: string) => void }) {
   const [draft, setDraft] = useState(data.email);
@@ -1599,7 +2474,17 @@ function NewsAdmin({ data, commit, currentUser }: { data: AppData; commit: (d: A
     setDraft(next);
     setSelectedId(next.id);
   };
-  return <div><div className="admin-section-head"><div><h2>News</h2><p>Add, edit, or delete news articles shown on the News page.</p></div><button className="btn-primary" onClick={create}>Add News</button></div><div className="admin-anime-layout"><div className="admin-anime-list">{data.news.map((item) => <button key={item.id} className={item.id === draft.id ? "active" : ""} onClick={() => setSelectedId(item.id)}><img src={item.image} alt="" /><span><strong>{item.title}</strong><small>{item.time}</small></span></button>)}</div><section className="admin-panel"><label className="field"><span>Title</span><input value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></label><label className="field"><span>Time label</span><input value={draft.time} onChange={(e) => setDraft({ ...draft, time: e.target.value })} placeholder="Just now" /></label><label className="field"><span>Image link</span><input value={draft.image} onChange={(e) => setDraft({ ...draft, image: e.target.value })} placeholder="https://..." /></label><CropUpload label="Upload image" aspect={16 / 9} onDone={(url) => setDraft({ ...draft, image: url })} /><label className="field"><span>Body</span><textarea value={draft.body.join("\n\n")} onChange={(e) => setDraft({ ...draft, body: e.target.value.split(/\n\s*\n/) })} /></label><div className="admin-actions"><button className="btn-primary" onClick={save}>Save News</button><button className="danger" onClick={() => { commit(withAudit({ ...data, news: data.news.filter((item) => item.id !== draft.id) }, currentUser, "news:delete", draft.title || draft.id, `Deleted news ${draft.title || draft.id}`)); setSelectedId(data.news[0]?.id ?? ""); }}>Delete News</button></div></section></div></div>;
+  // Pin/unpin the currently-selected news article. Only one can be pinned at a time.
+  // The pinned article shows full-width at the top of the News page (no visible badge).
+  const togglePin = () => {
+    if (!draft.id) return;
+    const isCurrentlyPinned = !!data.news.find((n) => n.id === draft.id)?.pinned;
+    const nextNews = data.news.map((n) => ({ ...n, pinned: n.id === draft.id ? !isCurrentlyPinned : false }));
+    commit(withAudit({ ...data, news: nextNews }, currentUser, "news:edit", draft.title, `${!isCurrentlyPinned ? "Pinned" : "Unpinned"} news ${draft.title}`));
+    setDraft({ ...draft, pinned: !isCurrentlyPinned });
+  };
+  const isSelectedPinned = !!data.news.find((n) => n.id === draft.id)?.pinned;
+  return <div><div className="admin-section-head"><div><h2>News</h2><p>Add, edit, or delete news articles. Pin one to show it full-width at the top of the News page.</p></div><button className="btn-primary" onClick={create}>Add News</button></div><div className="admin-anime-layout"><div className="admin-anime-list">{data.news.map((item) => <button key={item.id} className={item.id === draft.id ? "active" : ""} onClick={() => setSelectedId(item.id)}><img src={item.image} alt="" /><span><strong>{item.title}</strong><small>{item.time}{item.pinned ? " · Pinned" : ""}</small></span></button>)}</div><section className="admin-panel"><label className="field"><span>Title</span><input value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></label><label className="field"><span>Time label</span><input value={draft.time} onChange={(e) => setDraft({ ...draft, time: e.target.value })} placeholder="Just now" /></label><label className="field"><span>Image link</span><input value={draft.image} onChange={(e) => setDraft({ ...draft, image: e.target.value })} placeholder="https://..." /></label><CropUpload label="Upload image" aspect={16 / 9} onDone={(url) => setDraft({ ...draft, image: url })} /><label className="field"><span>Body</span><textarea value={draft.body.join("\n\n")} onChange={(e) => setDraft({ ...draft, body: e.target.value.split(/\n\s*\n/) })} /></label><div className="admin-actions"><button className="btn-primary" onClick={save}>Save News</button><button className="btn-outline" onClick={togglePin} style={isSelectedPinned ? { background: "var(--accent)", color: "#000", borderColor: "var(--accent)" } : undefined}>{isSelectedPinned ? "Unpin from top" : "Pin to top"}</button><button className="danger" onClick={() => { commit(withAudit({ ...data, news: data.news.filter((item) => item.id !== draft.id) }, currentUser, "news:delete", draft.title || draft.id, `Deleted news ${draft.title || draft.id}`)); setSelectedId(data.news[0]?.id ?? ""); }}>Delete News</button></div></section></div></div>;
 }
 
 function AdminDashboard({ data }: { data: AppData }) {
@@ -1917,8 +2802,13 @@ function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: AppData; 
   const [messages, setMessages] = useState<AiChatMessage[]>([{ role: "assistant", content: "Ani Ai online. Save your OpenRouter key/model, then ask me about the website or command me to import anime from AniList." }]);
   useEffect(() => setDraft(data.ai), [data.ai]);
   const save = () => {
-    commit(withAudit({ ...data, ai: draft }, currentUser, "settings:edit", "Ani Ai", "Updated OpenRouter AI settings"));
-    setMessage("Saved changes successfully.");
+    const result = commit(withAudit({ ...data, ai: draft }, currentUser, "settings:edit", "Ani Ai", "Updated OpenRouter AI settings"));
+    if (result && typeof (result as any).then === "function") {
+      (result as Promise<{ ok: boolean; bytes?: number; error?: string }>).then((res) => {
+        if (res.ok) setMessage("Saved changes successfully.");
+        else setMessage("Save changes unsuccessful.");
+      });
+    }
   };
   const pushAssistant = (content: string) => setMessages((prev) => [...prev, { role: "assistant", content }]);
   const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));

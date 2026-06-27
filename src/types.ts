@@ -96,6 +96,8 @@ export type User = {
   watched: string[];
   favorites: string[];
   watchHistory: WatchHistoryItem[];
+  following?: string[];
+  followers?: string[];
 };
 
 export type UserRole = "founder" | "co-founder" | "owner" | "admin" | "staff" | "premium user" | "free user";
@@ -114,6 +116,10 @@ export type Collection = {
   title: string;
   description: string;
   animeIds: string[];
+  // ID of the user who created this collection. Collections are private to
+  // their owner — they only appear in the owner's Collections page and Home.
+  // Other users can only view a collection via its share link (/collection/:id).
+  ownerId?: string;
 };
 
 export type SiteSettings = {
@@ -131,6 +137,19 @@ export type SiteSettings = {
   termsText: string;
   footerText: string;
   footerLinks: FooterLink[];
+  // ─── Non-color theme configuration (no color pickers) ────────────
+  layoutDensity: "compact" | "comfortable" | "spacious";
+  cardCornerRadius: "sharp" | "rounded" | "soft" | "pill";
+  cardShadow: "none" | "subtle" | "medium" | "strong";
+  gridColumnsDesktop: 4 | 5 | 6 | 7;
+  showRatingBadge: boolean;
+  showYearOnCards: boolean;
+  defaultCatalogSort: "rating" | "year" | "title";
+  animationSpeed: "instant" | "fast" | "normal" | "slow";
+  episodeListStyle: "list" | "grid";
+  heroOverlayStyle: "gradient" | "solid" | "vignette" | "none";
+  fontFamily: "DM Sans" | "Inter" | "Poppins" | "System UI";
+  headingFontFamily: "Playfair Display" | "DM Serif Display" | "Inter" | "System UI";
 };
 
 export type HeroBanner = {
@@ -152,6 +171,7 @@ export type NewsArticle = {
   time: string;
   image: string;
   body: string[];
+  pinned?: boolean;
 };
 
 export type Session = {

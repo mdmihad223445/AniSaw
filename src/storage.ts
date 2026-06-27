@@ -47,7 +47,20 @@ export const defaultSettings: SiteSettings = {
   heroBanners: [],
   termsText: "Welcome to AniSaw. By using this website, you agree to follow platform rules, respect creator content, and avoid abusing accounts, comments, downloads, APIs, or streaming access.",
   footerText: "AniSaw.com",
-  footerLinks: defaultFooterLinks
+  footerLinks: defaultFooterLinks,
+  // Non-color theme defaults
+  layoutDensity: "comfortable",
+  cardCornerRadius: "rounded",
+  cardShadow: "subtle",
+  gridColumnsDesktop: 6,
+  showRatingBadge: true,
+  showYearOnCards: true,
+  defaultCatalogSort: "rating",
+  animationSpeed: "normal",
+  episodeListStyle: "list",
+  heroOverlayStyle: "gradient",
+  fontFamily: "DM Sans",
+  headingFontFamily: "Playfair Display"
 };
 export const defaultAds: AdsConfig = {
   enabled: false,

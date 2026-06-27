@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { Client, GatewayIntentBits } from "discord.js";
 import nodemailer from "nodemailer";
 import { createClient } from "@libsql/client";
+import { verify as otpVerify } from "otplib";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..", "dist");
@@ -609,6 +610,27 @@ const server = http.createServer(async (req, res) => {
     } catch (error) {
       res.writeHead(400, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: false, error: error?.message || "OTP verify failed" }));
+    }
+    return;
+  }
+
+  // 2FA TOTP code verification — server-side check against the user's stored secret.
+  // Body: { secret, token }  -> { ok: boolean }
+  if (req.url === "/api/2fa/verify" && req.method === "POST") {
+    try {
+      const body = await readJson(req);
+      const secret = String(body.secret || "").replace(/\s+/g, "");
+      const token = String(body.token || "").replace(/\D/g, "");
+      if (!secret) throw new Error("2FA secret is missing.");
+      if (!/^\d{6}$/.test(token)) throw new Error("Enter a valid 6 digit code.");
+      // TOTP allows a small window (±30s) for clock drift.
+      const result = await otpVerify({ secret, token, epochTolerance: 30 });
+      if (!result || !result.valid) throw new Error("Wrong authenticator code.");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    } catch (error) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: error?.message || "2FA verify failed" }));
     }
     return;
   }
