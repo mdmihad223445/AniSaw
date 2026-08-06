@@ -597,13 +597,8 @@ function toAnisawAnime(scraperAnime, existingAnime = null) {
     poster: scraperAnime.poster || existingAnime?.poster || "",
     banner: scraperAnime.banner || existingAnime?.banner || "",
     synopsis: scraperAnime.description || existingAnime?.synopsis || "",
-    // v17: No-downgrade rule — never overwrite complete data with partial.
-    staff: (scraperAnime.staff?.length ?? 0) >= (existingAnime?.staff?.length ?? 0)
-      ? (scraperAnime.staff?.length ? scraperAnime.staff : (existingAnime?.staff || []))
-      : (existingAnime?.staff || []),
-    characters: (scraperAnime.characters?.length ?? 0) >= (existingAnime?.characters?.length ?? 0)
-      ? (scraperAnime.characters?.length ? scraperAnime.characters : (existingAnime?.characters || []))
-      : (existingAnime?.characters || []),
+    staff: scraperAnime.staff?.length ? scraperAnime.staff : (existingAnime?.staff || []),
+    characters: scraperAnime.characters?.length ? scraperAnime.characters : (existingAnime?.characters || []),
     seasons: buildSeasonsTree(scraperAnime),
   };
 }
@@ -1553,16 +1548,8 @@ async function updateAnime(existingAnime, options = {}) {
       poster: baseMeta?.poster || existingAnime.poster,
       banner: baseMeta?.banner || baseMeta?.poster || existingAnime.banner,
       synopsis: baseMeta?.description || existingAnime.synopsis,
-      // v17: No-downgrade rule. Only use the fresh staff/characters when
-      // they are EQUALLY OR MORE complete than what's already in the DB.
-      // The old `baseMeta?.staff?.length ? baseMeta.staff : existingAnime.staff`
-      // would overwrite 36 existing characters with 25 fresh-partial ones.
-      staff: (baseMeta?.staff?.length ?? 0) >= (existingAnime.staff?.length ?? 0)
-        ? (baseMeta?.staff?.length ? baseMeta.staff : existingAnime.staff)
-        : existingAnime.staff,
-      characters: (baseMeta?.characters?.length ?? 0) >= (existingAnime.characters?.length ?? 0)
-        ? (baseMeta?.characters?.length ? baseMeta.characters : existingAnime.characters)
-        : existingAnime.characters,
+      staff: baseMeta?.staff?.length ? baseMeta.staff : existingAnime.staff,
+      characters: baseMeta?.characters?.length ? baseMeta.characters : existingAnime.characters,
       genres: baseMeta?.genres?.length ? baseMeta.genres : existingAnime.genres,
       studio: (baseMeta?.studios && baseMeta.studios[0]) || existingAnime.studio,
       status: baseMeta?.status || existingAnime.status,

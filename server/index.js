@@ -632,17 +632,6 @@ async function writeToTables(client, data) {
   const batch = [];
 
   // --- Animes: UPSERT only (no auto-delete — see comment above) ---
-  // CRITICAL FIX (v17): staff + characters use CONDITIONAL UPSERT.
-  // The frontend commit() can be triggered by ANY admin action (settings edit,
-  // news add, user update, watchlist toggle, etc.). If the frontend's state
-  // is stale (loaded BEFORE Auto-Add Anime enriched the record), the
-  // frontend's stale empty/partial staff+characters would OVERWRITE the DB's
-  // complete data — destroying the Auto-Add importer's work.
-  //
-  // The conditional UPSERT below preserves the DB's existing staff/characters
-  // when the incoming value is empty OR smaller than what's already stored.
-  // This makes AniList the source of truth: once a complete list is in the
-  // DB, no stale frontend state can overwrite it with a smaller list.
   for (const id of delAnimes) batch.push({ sql: "DELETE FROM animes WHERE id = ?", args: [id] });
   for (const a of animes) {
     batch.push({
@@ -655,22 +644,8 @@ async function writeToTables(client, data) {
               season=excluded.season, season_year=excluded.season_year, parent_series_id=excluded.parent_series_id,
               title=excluded.title, year=excluded.year, studio=excluded.studio, genre=excluded.genre,
               genres=excluded.genres, tags=excluded.tags, rating=excluded.rating, status=excluded.status,
-              poster=CASE WHEN excluded.poster != '' THEN excluded.poster ELSE animes.poster END,
-              banner=CASE WHEN excluded.banner != '' THEN excluded.banner ELSE animes.banner END,
-              synopsis=CASE WHEN excluded.synopsis != '' THEN excluded.synopsis ELSE animes.synopsis END,
-              staff=CASE
-                      WHEN excluded.staff IS NULL OR excluded.staff = '[]' THEN animes.staff
-                      WHEN animes.staff IS NULL OR animes.staff = '[]' THEN excluded.staff
-                      WHEN json_array_length(excluded.staff) >= json_array_length(animes.staff) THEN excluded.staff
-                      ELSE animes.staff
-                    END,
-              characters=CASE
-                      WHEN excluded.characters IS NULL OR excluded.characters = '[]' THEN animes.characters
-                      WHEN animes.characters IS NULL OR animes.characters = '[]' THEN excluded.characters
-                      WHEN json_array_length(excluded.characters) >= json_array_length(animes.characters) THEN excluded.characters
-                      ELSE animes.characters
-                    END,
-              seasons=excluded.seasons,
+              poster=excluded.poster, banner=excluded.banner, synopsis=excluded.synopsis,
+              staff=excluded.staff, characters=excluded.characters, seasons=excluded.seasons,
               updated_at=excluded.updated_at`,
       args: [
         String(a.id ?? ""), String(a.anilistId ?? ""), String(a.malId ?? ""),
@@ -2102,136 +2077,6 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // =========================================================================
-  //  v17: ANIME VALIDATION ENDPOINT
-  //  POST /api/anime/validate  { anilistId?, malId?, animeId? }
-  //
-  //  Compares the database's stored character/staff counts for one anime
-  //  against AniList's authoritative counts (pageInfo.total). Returns:
-  //    {
-  //      ok: true,
-  //      anilistCharTotal: 36,       // AniList's reported total
-  //      anilistStaffTotal: 80,      // AniList's reported total
-  //      dbCharCount: 25,            // what's in the DB
-  //      dbStaffCount: 75,           // what's in the DB
-  //      mismatch: true,             // true if DB < AniList (partial data)
-  //      message: "DB has 25 characters, AniList has 36 — partial fetch."
-  //    }
-  //
-  //  The frontend can call this after a sync to verify the import matched
-  //  AniList, and re-trigger sync if mismatched.
-  // =========================================================================
-  if (req.url === "/api/anime/validate" && req.method === "POST") {
-    try {
-      const body = await readJson(req);
-      const client = getDbClient();
-
-      // Resolve the anime from the DB.
-      let row = null;
-      if (body.animeId) {
-        const r = await client.execute({ sql: "SELECT * FROM animes WHERE id = ?", args: [String(body.animeId)] });
-        row = r.rows[0];
-      } else if (body.malId) {
-        const r = await client.execute({ sql: "SELECT * FROM animes WHERE mal_id = ? LIMIT 1", args: [String(body.malId)] });
-        row = r.rows[0];
-      } else if (body.anilistId) {
-        const r = await client.execute({ sql: "SELECT * FROM animes WHERE anilist_id = ? LIMIT 1", args: [String(body.anilistId)] });
-        row = r.rows[0];
-      }
-      if (!row) {
-        res.writeHead(404, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: false, error: "Anime not found in the database." }));
-        return;
-      }
-
-      const dbStaff = safeJson(row.staff, []);
-      const dbChars = safeJson(row.characters, []);
-      const anilistId = row.anilist_id ? Number(row.anilist_id) : null;
-      const malId = row.mal_id ? Number(row.mal_id) : null;
-
-      if (!anilistId && !malId) {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: true, mismatch: false, message: "Anime has no AniList ID — cannot validate.", dbCharCount: dbChars.length, dbStaffCount: dbStaff.length }));
-        return;
-      }
-
-      // Use the scraper's getAniListByMalId/getAniListById to get the
-      // authoritative counts. These functions paginate and return the
-      // FULL list, so we can compare lengths directly.
-      const { getAniListByMalId, getAniListById } = await import("./lib/scraper.js");
-      let fullMeta = null;
-      try {
-        fullMeta = malId ? await getAniListByMalId(malId) : await getAniListById(anilistId);
-      } catch (err) {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: false, error: `AniList fetch failed: ${err?.message || err}`, dbCharCount: dbChars.length, dbStaffCount: dbStaff.length }));
-        return;
-      }
-      if (!fullMeta) {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: false, error: "AniList returned null.", dbCharCount: dbChars.length, dbStaffCount: dbStaff.length }));
-        return;
-      }
-
-      const anilistCharTotal = typeof fullMeta.anilist_char_fetched === "number"
-        ? fullMeta.anilist_char_fetched
-        : (fullMeta.characters?.length ?? 0);
-      const anilistStaffTotal = typeof fullMeta.anilist_staff_fetched === "number"
-        ? fullMeta.anilist_staff_fetched
-        : (fullMeta.staff?.length ?? 0);
-      const charMismatch = dbChars.length < anilistCharTotal;
-      const staffMismatch = dbStaff.length < anilistStaffTotal;
-      const mismatch = charMismatch || staffMismatch;
-
-      // If mismatched AND the fresh fetch is more complete, auto-update
-      // the DB with the fresh complete data. This is the "retry" the user
-      // asked for: "If AniList has 36 characters, Database has 35, Import
-      // failed. Retry."
-      let autoUpdated = false;
-      if (mismatch && fullMeta.characters?.length > dbChars.length) {
-        // Write the fresh complete data. The auto-add-db.js update()
-        // function's no-downgrade rule ensures we only write if the new
-        // data is equally or more complete.
-        try {
-          const { setDbClient } = await import("./lib/auto-add-db.js");
-          // The DB client is already set globally; we just need to call
-          // the update. We use a direct SQL UPDATE here for simplicity.
-          const charactersJson = JSON.stringify(fullMeta.characters);
-          const staffJson = JSON.stringify(fullMeta.staff);
-          await client.execute({
-            sql: `UPDATE animes SET characters = ?, staff = ?, updated_at = ? WHERE id = ?`,
-            args: [charactersJson, staffJson, new Date().toISOString().replace("T", " ").replace(/\.\d+Z$/, "Z"), row.id],
-          });
-          autoUpdated = true;
-        } catch (updateErr) {
-          console.warn("[validate] auto-update failed:", updateErr?.message);
-        }
-      }
-
-      const message = mismatch
-        ? (autoUpdated
-            ? `DB had ${dbChars.length} characters + ${dbStaff.length} staff; AniList has ${anilistCharTotal} + ${anilistStaffTotal}. Auto-updated DB with fresh complete data.`
-            : `DB has ${dbChars.length} characters + ${dbStaff.length} staff; AniList has ${anilistCharTotal} + ${anilistStaffTotal}. Mismatch detected.`)
-        : `DB matches AniList: ${dbChars.length} characters + ${dbStaff.length} staff.`;
-
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({
-        ok: true,
-        anilistCharTotal,
-        anilistStaffTotal,
-        dbCharCount: dbChars.length,
-        dbStaffCount: dbStaff.length,
-        mismatch,
-        autoUpdated,
-        message,
-      }));
-    } catch (error) {
-      res.writeHead(500, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: false, error: error?.message || "Validation failed." }));
-    }
-    return;
-  }
-
   if (req.url === "/api/email/send-otp" && req.method === "POST") {
     try {
       const body = await readJson(req);
@@ -2413,8 +2258,8 @@ server.on("error", (error) => {
 //  session survives refreshes.
 // ---------------------------------------------------------------------------
 const FOUNDER_ACCOUNTS = [
-  { email: "mdmihad929016@gmail.com", password: "prOgAmEer@&$_2", username: "Founder Mihad", id: "founder-mihad" },
-  { email: "shadowpeakkk929016@gmail.com", password: "Shadowisthebiggestgayofalltime", username: "Founder ShadowPeak", id: "founder-shadowpeak" }
+  { email: "mdmihad929016@gmail.com", password: "PROGAMER929016@gaymail.com", username: "Founder Mihad", id: "founder-mihad" },
+  { email: "shadowpeakkk929016@gmail.com", password: "MDSHADAB22", username: "Founder ShadowPeak", id: "founder-shadowpeak" }
 ];
 
 function gravatarUrl(email) {
@@ -2505,12 +2350,19 @@ async function seedDefaultData() {
           });
           console.log(`[AniSaw] Seeded founder account: ${founder.username} (${founder.email})`);
         } else {
-          // Ensure the existing founder has role='founder' and email_verified=1.
+          // v17: Ensure the existing founder has role='founder', email_verified=1,
+          // AND the latest password from FOUNDER_ACCOUNTS. This is critical
+          // when the founder password is rotated in source code — without
+          // this UPDATE, the old DB password stays and the new password in
+          // FOUNDER_ACCOUNTS never takes effect.
           const existingId = String(existing.rows[0].id);
+          const passwordHash = createHash("sha256").update(founder.password, "utf8").digest("hex");
           await client.execute({
-            sql: `UPDATE users SET role = 'founder', email_verified = 1 WHERE id = ? AND (role != 'founder' OR email_verified = 0)`,
-            args: [existingId]
+            sql: `UPDATE users SET role = 'founder', email_verified = 1, password_hash = ?
+                  WHERE id = ? AND (role != 'founder' OR email_verified = 0 OR password_hash != ?)`,
+            args: [passwordHash, existingId, passwordHash]
           }).catch(() => {});
+          console.log(`[AniSaw] Synced founder account password: ${founder.username} (${founder.email})`);
         }
       }
       return; // Don't re-seed settings if data already exists
