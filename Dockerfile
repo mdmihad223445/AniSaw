@@ -14,7 +14,12 @@ RUN npm install --omit=dev
 COPY --from=build /app/dist ./dist
 # Copy server
 COPY server ./server
-# Copy .env with your Turso credentials
+# Copy database.sql for schema reference
+COPY database.sql ./database.sql
+# Copy .env (optional — only PORT / DB_PATH overrides go here in v14)
 COPY .env ./.env
+# data.db is created at runtime; mount a volume on it to persist data
+# across container restarts. See docker-compose.yml for an example.
+VOLUME ["/app/data.db"]
 EXPOSE 8080
-CMD ["node", "--env-file=.env", "server/index.js"]
+CMD ["node", "server/index.js"]

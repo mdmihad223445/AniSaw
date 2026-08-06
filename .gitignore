@@ -1,7 +1,13 @@
 node_modules/
 dist/
+data.db
+data.db-journal
+data.db-wal
+data.db-shm
 database.db
 turso-config.json
+data/
 *.log
+*.sqlite
 # .env is tracked with placeholder values - fill in your credentials
 # .env

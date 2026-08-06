@@ -1,0 +1,502 @@
+// ============================================================================
+//  AutoAddAnime.tsx
+//  ---------------------------------------------------------------------------
+//  The dedicated "Auto Add Anime" admin page.
+//
+//  Layout:
+//    * Large "Auto Add Anime" Start/Stop button (matches the tool's
+//      ImporterPanel behaviour — when running, becomes a red "Stop" button)
+//    * Persistent ON/OFF toggle (stored server-side in `appmeta`) — when OFF,
+//      no background importing runs and Start is disabled
+//    * Progress card: current label, current stage, progress bar,
+//      {seasonsAdded} seasons · {moviesAdded} movies · {skipped} skipped ·
+//      {failed} failed, last error (red)
+//    * Live scrolling log panel — subscribes to the SSE stream
+//      (/api/auto-add/events) and renders each log entry with color coding:
+//        - info = grey/white
+//        - success = green
+//        - warn = yellow
+//        - error = red
+//      Auto-scrolls to the bottom on new entries (unless the user has
+//      manually scrolled up to inspect something).
+//    * Manual Add Anime form (uses the same importFranchise pipeline so
+//      adding a single anime behaves identically to the auto flow)
+//    * Danger zone: Restart (clear resume) + Clear library
+// ============================================================================
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { AppData, User } from "../../types";
+
+// ---------------------------------------------------------------------------
+// Types — match the server-side AutoAddState shape from auto-add.js
+// ---------------------------------------------------------------------------
+
+interface QueuedFranchise {
+  label: string;
+  mal_id: number | null;
+  anilist_id: number | null;
+}
+
+interface AutoAddState {
+  running: boolean;
+  phase: "idle" | "fetching" | "importing" | "done" | "stopped";
+  queue: QueuedFranchise[];
+  current: string | null;
+  currentStage: string | null;
+  franchisesDone: number;
+  franchisesQueued: number;
+  seasonsAdded: number;
+  moviesAdded: number;
+  skipped: number;
+  failed: number;
+  stopRequested: boolean;
+  lastError: string | null;
+  resumePage: number;
+  enabled: boolean;
+}
+
+type LogLevel = "info" | "success" | "warn" | "error";
+
+interface LogEntry {
+  ts: number;
+  level: LogLevel;
+  msg: string;
+}
+
+interface AutoAddAnimeProps {
+  data: AppData;
+  commit: (d: AppData) => void;
+  currentUser: User | null;
+  setMessage: (v: string) => void;
+}
+
+// ---------------------------------------------------------------------------
+// Helper: hit the auto-add API
+// ---------------------------------------------------------------------------
+
+async function apiPost(path: string, body: unknown = {}): Promise<any> {
+  const resp = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return resp.json().catch(() => ({ ok: false, error: "Invalid JSON response" }));
+}
+
+async function apiGet(path: string): Promise<any> {
+  const resp = await fetch(path);
+  return resp.json().catch(() => ({ ok: false, error: "Invalid JSON response" }));
+}
+
+// ---------------------------------------------------------------------------
+// The component
+// ---------------------------------------------------------------------------
+
+export function AutoAddAnime({ data, currentUser, setMessage }: AutoAddAnimeProps) {
+  const [state, setState] = useState<AutoAddState | null>(null);
+  const [enabled, setEnabled] = useState<boolean>(false);
+  const [resumable, setResumable] = useState<boolean>(false);
+  const [libraryCount, setLibraryCount] = useState<number>(0);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [manualTitle, setManualTitle] = useState<string>("");
+  const [manualBusy, setManualBusy] = useState<boolean>(false);
+  const [manualMessage, setManualMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [autoScroll, setAutoScroll] = useState<boolean>(true);
+
+  const logContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // -------------------------------------------------------------------------
+  // Initial load: fetch status + toggle state + buffered logs.
+  // -------------------------------------------------------------------------
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const [status, toggle, logsResp] = await Promise.all([
+        apiGet("/api/auto-add/status"),
+        apiGet("/api/auto-add/toggle"),
+        apiGet("/api/auto-add/logs"),
+      ]);
+      if (cancelled) return;
+      if (status?.ok) {
+        setState(status.state);
+        setEnabled(Boolean(status.enabled));
+        setResumable(Boolean(status.resumable));
+        setLibraryCount(Number(status.libraryCount) || 0);
+      }
+      if (toggle?.ok) setEnabled(Boolean(toggle.enabled));
+      if (logsResp?.ok && Array.isArray(logsResp.logs)) setLogs(logsResp.logs);
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  // -------------------------------------------------------------------------
+  // SSE subscription: live state + live logs.
+  // -------------------------------------------------------------------------
+  useEffect(() => {
+    // Don't open the SSE stream until we have at least one initial status
+    // fetch (avoids duplicate initial state events).
+    const es = new EventSource("/api/auto-add/events");
+
+    es.onmessage = (ev) => {
+      try {
+        const payload = JSON.parse(ev.data);
+        if (payload.type === "state" && payload.state) {
+          setState(payload.state);
+          setEnabled(Boolean(payload.state.enabled));
+        } else if (payload.type === "log" && payload.entry) {
+          setLogs((prev) => {
+            const next = [...prev, payload.entry];
+            // Keep at most 500 entries on the client side too.
+            if (next.length > 500) next.splice(0, next.length - 500);
+            return next;
+          });
+        }
+      } catch { /* ignore */ }
+    };
+
+    es.onerror = () => {
+      // The browser auto-reconnects EventSource — nothing to do here.
+    };
+
+    return () => { es.close(); };
+  }, []);
+
+  // -------------------------------------------------------------------------
+  // Auto-scroll the log panel to the bottom on new entries (unless the user
+  // has scrolled up to inspect something).
+  // -------------------------------------------------------------------------
+  useEffect(() => {
+    if (!autoScroll) return;
+    const el = logContainerRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [logs, autoScroll]);
+
+  // -------------------------------------------------------------------------
+  // Track whether the user has scrolled up — if so, suspend auto-scroll
+  // until they scroll back to the bottom.
+  // -------------------------------------------------------------------------
+  const onLogScroll = () => {
+    const el = logContainerRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    setAutoScroll(atBottom);
+  };
+
+  // -------------------------------------------------------------------------
+  // Actions
+  // -------------------------------------------------------------------------
+
+  const handleStart = async () => {
+    if (!enabled) {
+      setMessage("Turn ON the Auto Add Anime toggle first.");
+      return;
+    }
+    if (state?.running) return;
+    const r = await apiPost("/api/auto-add/start");
+    if (!r?.ok) {
+      setMessage(r?.error || "Failed to start Auto Add.");
+    } else {
+      setMessage("Auto Add Anime started.");
+    }
+  };
+
+  const handleStop = async () => {
+    await apiPost("/api/auto-add/stop");
+    setMessage("Stop requested — will finish the current franchise then halt.");
+  };
+
+  const handleToggle = async (next: boolean) => {
+    const r = await apiPost("/api/auto-add/toggle", { enabled: next });
+    if (r?.ok) {
+      setEnabled(next);
+      setMessage(next
+        ? "Auto Add Anime toggle is now ON. Background importing is enabled."
+        : "Auto Add Anime toggle is now OFF. Background importing will stop.");
+    } else {
+      setMessage(r?.error || "Failed to update toggle.");
+    }
+  };
+
+  const handleRestart = async () => {
+    if (!confirm("Forget the resume point? Next run will start from catalog page 1.")) return;
+    await apiPost("/api/auto-add/clear-resume");
+    setResumable(false);
+    setMessage("Resume point cleared.");
+  };
+
+  const handleClearLibrary = async () => {
+    if (!confirm("Delete every anime in the library? This cannot be undone.")) return;
+    if (!confirm("Are you ABSOLUTELY sure? This deletes ALL imported anime and seasons.")) return;
+    await apiPost("/api/auto-add/clear-library");
+    setMessage("Library cleared.");
+  };
+
+  const handleClearLogs = async () => {
+    await apiPost("/api/auto-add/logs/clear");
+    setLogs([]);
+  };
+
+  const handleManualAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualTitle.trim() || manualBusy) return;
+    setManualBusy(true);
+    setManualMessage(null);
+    try {
+      const r = await apiPost("/api/auto-add/manual", { title: manualTitle.trim() });
+      if (r?.ok) {
+        const res = r.result;
+        setManualMessage({
+          kind: "ok",
+          text: `Added ${res.title} — ${res.seasonsImported} season(s), ${res.moviesImported} movie(s).`,
+        });
+        setManualTitle("");
+      } else {
+        setManualMessage({ kind: "err", text: r?.error || "Failed to add anime." });
+      }
+    } catch (err: any) {
+      setManualMessage({ kind: "err", text: err?.message || "Network error." });
+    } finally {
+      setManualBusy(false);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // Derived display values
+  // -------------------------------------------------------------------------
+
+  const running = Boolean(state?.running);
+  const phase = state?.phase ?? "idle";
+  const current = state?.current ?? null;
+  const currentStage = state?.currentStage ?? null;
+  const franchisesDone = state?.franchisesDone ?? 0;
+  const franchisesQueued = state?.franchisesQueued ?? 0;
+  const seasonsAdded = state?.seasonsAdded ?? 0;
+  const moviesAdded = state?.moviesAdded ?? 0;
+  const skipped = state?.skipped ?? 0;
+  const failed = state?.failed ?? 0;
+  const lastError = state?.lastError ?? null;
+  const resumePage = state?.resumePage ?? 0;
+
+  const progressPct = useMemo(() => {
+    if (!franchisesQueued) return 0;
+    return Math.min(100, Math.round((franchisesDone / franchisesQueued) * 100));
+  }, [franchisesDone, franchisesQueued]);
+
+  // -------------------------------------------------------------------------
+
+  return (
+    <div className="auto-add-page">
+      <div className="admin-section-head">
+        <div>
+          <h2>Auto Add Anime</h2>
+          <p>
+            Walks the Anikoto catalog page-by-page and imports one complete
+            franchise at a time — every TV season, sequel, prequel, movie,
+            OVA and special that MegaPlay actually streams. Uses the exact
+            same importer, franchise detection, season discovery, duplicate
+            prevention, episode importing, and update logic as the
+            standalone tool.
+          </p>
+        </div>
+      </div>
+
+      {/* ============================ Toggle ============================ */}
+      <div className="admin-panel auto-add-toggle-row">
+        <div className="auto-add-toggle-info">
+          <strong>Auto Add Anime toggle</strong>
+          <span className="muted">
+            When <strong>ON</strong>, the background importer is enabled and
+            will run (and auto-resume after a server restart). When{" "}
+            <strong>OFF</strong>, no background importing runs and the Start
+            button is disabled. State persists across page refresh and
+            server restart.
+          </span>
+        </div>
+        <label className="auto-add-switch">
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(e) => handleToggle(e.target.checked)}
+            aria-label="Auto Add Anime toggle"
+          />
+          <span className="auto-add-switch-track">
+            <span className="auto-add-switch-thumb" />
+          </span>
+          <span className="auto-add-switch-label">{enabled ? "ON" : "OFF"}</span>
+        </label>
+      </div>
+
+      {/* ====================== Big Start/Stop button =================== */}
+      <div className="admin-panel auto-add-controls">
+        <div className="auto-add-big-button-wrap">
+          {running ? (
+            <button
+              className="auto-add-big-btn auto-add-big-btn-stop"
+              onClick={handleStop}
+              disabled={!enabled}
+            >
+              <span className="auto-add-big-btn-icon">■</span>
+              <span>Stop Auto Add Anime</span>
+            </button>
+          ) : (
+            <button
+              className="auto-add-big-btn auto-add-big-btn-start"
+              onClick={handleStart}
+              disabled={!enabled}
+              title={enabled ? "Start importing" : "Turn ON the toggle first"}
+            >
+              <span className="auto-add-big-btn-icon">▶</span>
+              <span>
+                {resumable
+                  ? `Resume Auto Add Anime (from page ${resumePage})`
+                  : "Auto Add Anime"}
+              </span>
+            </button>
+          )}
+        </div>
+        {!enabled && (
+          <p className="muted auto-add-hint">
+            The toggle is OFF — turn it ON above to enable the Start button.
+          </p>
+        )}
+        <div className="auto-add-aux-buttons">
+          {resumable && !running && (
+            <button className="btn-outline" onClick={handleRestart}>
+              Restart from page 1
+            </button>
+          )}
+          <button className="btn-outline" onClick={handleClearLogs}>
+            Clear logs
+          </button>
+          <button className="danger" onClick={handleClearLibrary}>
+            Clear library
+          </button>
+        </div>
+      </div>
+
+      {/* ======================= Progress card ========================== */}
+      {(running || franchisesDone > 0) && (
+        <div className="admin-panel auto-add-progress-card">
+          <div className="auto-add-progress-head">
+            <span className="auto-add-current" title={current ?? "Idle"}>
+              {current ?? "Idle"}
+            </span>
+            <span className="auto-add-counter">
+              {franchisesDone} / {franchisesQueued}
+            </span>
+          </div>
+          <div className="auto-add-progress-bar-track">
+            <div
+              className="auto-add-progress-bar-fill"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+          <p className="muted auto-add-stage">
+            {currentStage ?? phase}
+          </p>
+          <p className="auto-add-stats">
+            <span className="auto-add-stat-ok">{seasonsAdded} seasons</span>
+            <span className="auto-add-stat-sep">·</span>
+            <span className="auto-add-stat-ok">{moviesAdded} movies</span>
+            <span className="auto-add-stat-sep">·</span>
+            <span className="auto-add-stat-warn">{skipped} skipped</span>
+            <span className="auto-add-stat-sep">·</span>
+            <span className="auto-add-stat-err">{failed} failed</span>
+          </p>
+          {lastError && (
+            <p className="auto-add-last-error" title={lastError}>
+              {lastError}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* ====================== Library summary ========================= */}
+      <div className="admin-panel auto-add-summary-row">
+        <div>
+          <strong>Library size:</strong>{" "}
+          <span className="auto-add-lib-count">{libraryCount}</span> anime
+        </div>
+        <div>
+          <strong>Toggle:</strong>{" "}
+          <span className={enabled ? "auto-add-stat-ok" : "auto-add-stat-err"}>
+            {enabled ? "ON" : "OFF"}
+          </span>
+        </div>
+        <div>
+          <strong>Resume point:</strong>{" "}
+          {resumable ? `page ${resumePage}` : "none (will start fresh)"}
+        </div>
+      </div>
+
+      {/* ====================== Manual add ============================== */}
+      <div className="admin-panel auto-add-manual">
+        <h3>Manual Add Anime</h3>
+        <p className="muted">
+          Type a title. Uses the same franchise importer as the auto run —
+          pulls the entire franchise (every season, sequel, prequel, movie)
+          in one shot.
+        </p>
+        <form className="auto-add-manual-form" onSubmit={handleManualAdd}>
+          <input
+            type="text"
+            value={manualTitle}
+            onChange={(e) => setManualTitle(e.target.value)}
+            placeholder="e.g. Attack on Titan"
+            aria-label="Anime title"
+            disabled={manualBusy}
+          />
+          <button type="submit" className="btn-primary" disabled={manualBusy || !manualTitle.trim()}>
+            {manualBusy ? "Working…" : "Add"}
+          </button>
+        </form>
+        {manualMessage && (
+          <p className={manualMessage.kind === "ok" ? "auto-add-stat-ok" : "auto-add-stat-err"}>
+            {manualMessage.text}
+          </p>
+        )}
+      </div>
+
+      {/* ====================== Live log panel ========================== */}
+      <div className="admin-panel auto-add-log-panel">
+        <div className="auto-add-log-head">
+          <h3>Live Logs</h3>
+          <div className="auto-add-log-meta">
+            <span className="muted">{logs.length} entries</span>
+            <label className="auto-add-autoscroll">
+              <input
+                type="checkbox"
+                checked={autoScroll}
+                onChange={(e) => setAutoScroll(e.target.checked)}
+              />
+              auto-scroll
+            </label>
+          </div>
+        </div>
+        <div
+          className="auto-add-log-scroll"
+          ref={logContainerRef}
+          onScroll={onLogScroll}
+        >
+          {logs.length === 0 ? (
+            <div className="auto-add-log-empty muted">
+              No logs yet. Press “Auto Add Anime” to start.
+            </div>
+          ) : (
+            logs.map((entry, i) => (
+              <div
+                key={`${entry.ts}-${i}`}
+                className={`auto-add-log-line auto-add-log-${entry.level}`}
+              >
+                <span className="auto-add-log-time">
+                  {new Date(entry.ts).toLocaleTimeString()}
+                </span>
+                <span className="auto-add-log-msg">{entry.msg}</span>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

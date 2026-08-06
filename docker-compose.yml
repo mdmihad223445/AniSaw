@@ -3,8 +3,14 @@ services:
     build: .
     ports:
       - "8080:8080"
-    # Credentials come from .env (fill in TURSO_URL and TURSO_TOKEN there)
-    # The Dockerfile copies .env into the image so no extra config needed here.
+    # v14: Mount data.db as a named volume so the file-based database
+    # persists across container restarts.  No Turso credentials needed.
+    volumes:
+      - anisaw-data:/app/data.db
+    # Optional: override the data.db location or HTTP port.
+    # environment:
+    #   - PORT=8080
+    #   - DB_PATH=/app/data.db
 
   anisaw-php:
     image: php:8.3-cli
@@ -14,3 +20,6 @@ services:
     command: php -S 0.0.0.0:8090 index.php
     ports:
       - "8090:8090"
+
+volumes:
+  anisaw-data:

@@ -1,16 +1,20 @@
 {
   "name": "anisaw-streaming",
-  "version": "1.0.0",
+  "version": "14.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node ./node_modules/vite/bin/vite.js --host 127.0.0.1",
+    "dev": "node ./node_modules/concurrently/dist/bin/concurrently.js -n \"SERVER,WEB\" -c \"magenta,cyan\" \"npm:node\" \"npm:vite-dev\"",
+    "vite-dev": "node ./node_modules/vite/bin/vite.js --host 127.0.0.1",
     "build": "tsc && node ./node_modules/vite/bin/vite.js build",
     "preview": "node ./node_modules/vite/bin/vite.js preview --host 127.0.0.1",
-    "node": "node --env-file=.env server/index.js"
+    "node": "node server/index.js",
+    "start": "node server/index.js"
   },
   "dependencies": {
     "@libsql/client": "^0.14.0",
+    "concurrently": "^9.1.0",
+    "dotenv": "^16.4.5",
     "@types/qrcode": "^1.5.6",
     "@vitejs/plugin-react": "^5.0.0",
     "cropperjs": "^1.6.2",

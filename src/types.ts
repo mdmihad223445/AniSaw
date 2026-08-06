@@ -33,12 +33,41 @@ export type Part = {
   id: string;
   title: string;
   episodes: Episode[];
+  // Optional MAL/AniList IDs for this specific part. Set by the MegaPlay
+  // importer (server/lib/importer.js) when a TV season is officially split
+  // into multiple Parts/Cours (e.g. "Attack on Titan: Final Season Part 2",
+  // "Dr. Stone: New World Part 2"). Each Part corresponds to a distinct
+  // AniList entry with its own MAL ID, so storing the per-part MAL ID lets
+  // updateAnime() re-probe each part independently for new episodes.
+  //
+  // When undefined (legacy imports, admin-authored parts, single-part
+  // seasons), the parent Season's malId is used as fallback.
+  malId?: string;
+  anilistId?: string;
 };
 
 export type Season = {
   id: string;
+  // Human-readable label. For imported multi-season TV series this is always
+  // "Season N" (clean — no anime title prefix). The Watch page's Season
+  // Selector renders `Season {number}` + optional `arcName` on two lines.
   title: string;
   number: number;
+  // Optional MAL/AniList IDs for this specific season. Set by the MegaPlay
+  // importer so multi-season anime can be re-probed per-season and so the
+  // frontend merge logic can detect duplicate seasons by MAL ID.
+  malId?: string;
+  anilistId?: string;
+  // Optional arc name (e.g. "Mugen Train Arc", "East Blue", "Final Season").
+  // When set, the Watch page's Season Selector shows it on a second line
+  // underneath "Season N". When empty, only "Season N" is shown.
+  // Populated by the Ani AI importer (server/lib/importer.js) at import
+  // time by extracting the arc name from each TV sequel's full AniList
+  // title — e.g. "Demon Slayer: Kimetsu no Yaiba Mugen Train Arc" with
+  // base title "Demon Slayer: Kimetsu no Yaiba" → arcName = "Mugen Train Arc".
+  // The frontend NEVER generates arc names — it only renders what the
+  // importer produced.
+  arcName?: string;
   parts: Part[];
 };
 
@@ -46,9 +75,27 @@ export type Anime = {
   id: string;
   anilistId?: string;
   malId?: string;
+  // Media format. Sourced from AniList's `format` field at import time:
+  //   TV       — broadcast television series (these populate the Season Selector)
+  //   MOVIE    — theatrical / direct-to-video films (standalone catalog entries)
+  //   OVA      — Original Video Animation (standalone catalog entries)
+  //   ONA      — Original Net Animation (standalone catalog entries)
+  //   SPECIAL  — special episodes, recaps, DVD extras (standalone catalog entries)
+  // AniList also exposes a MUSIC format (music videos) — the importer treats
+  // it the same as SPECIAL. "Recap" and "Spin-off" are not AniList formats —
+  // recaps are classified as SPECIAL, and spin-offs are detected via the
+  // AniList relation type (SPIN_OFF) during franchise BFS. All non-TV formats
+  // are stored as standalone Anime records with `parentSeriesId` pointing back
+  // to the TV series — they NEVER appear inside a TV series' Season Selector.
   format: "TV" | "MOVIE" | "OVA" | "ONA" | "SPECIAL";
   season?: "WINTER" | "SPRING" | "SUMMER" | "FALL" | "";
   seasonYear?: number;
+  // ID of the parent TV series when this anime is a MOVIE / OVA / ONA /
+  // SPECIAL discovered during a TV-series import. Set by the Ani AI
+  // importer (server/lib/importer.js) so the frontend can group franchise
+  // entries together (Netflix-style "Movies in this franchise" rail).
+  // Undefined for TV series themselves and for standalone imports (e.g.
+  // "add mugen train" with no TV series in the search results).
   parentSeriesId?: string;
   title: string;
   year: number;
@@ -176,6 +223,22 @@ export type NewsArticle = {
 
 export type Session = {
   userId: string;
+  token?: string;          // persistent session token (v12+)
+  fingerprint?: string;    // stable per-browser device fingerprint
+};
+
+// One row in the `user_devices` table. List of these is shown on the
+// user panel "Devices" section.
+export type UserDevice = {
+  id: string;
+  userId: string;
+  ip: string;
+  mac: string;             // "hidden-by-browser" if the user hasn't typed it
+  fingerprint: string;
+  userAgent: string;
+  deviceName: string;      // e.g. "Chrome on Windows 10"
+  lastSeenAt: string;      // ISO timestamp
+  createdAt: string;       // ISO timestamp
 };
 
 export type AppData = {
@@ -238,10 +301,15 @@ export type UnlockSession = {
   unlockedAt: string;
 };
 
+// v14: Database is now a LOCAL FILE (data.db).  The Turso-specific fields
+// (tursoUrl, tursoToken) are gone — they're kept as `string` for backwards-
+// compat with older cached AppData blobs, but the server ignores them.
 export type DatabaseConfig = {
-  mode: "Turso";
-  tursoUrl: string;
-  tursoToken: string;
+  mode: "File" | "Turso";
+  tursoUrl?: string;     // legacy — always "" in v14
+  tursoToken?: string;   // legacy — always "" in v14
+  dbPath?: string;       // absolute path to data.db on the server
+  dbFileName?: string;   // "data.db"
   totalQuotaBytes: number;
 };
 
