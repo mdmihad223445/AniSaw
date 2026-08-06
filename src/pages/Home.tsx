@@ -5,7 +5,7 @@ import {
   type Page,
 } from "../shared";
 
-export function Home({ animes, collections, settings, go, addUserList }: { animes: Anime[]; collections: AppData["collections"]; settings: SiteSettings; go: (p: Page, id?: string) => void; addUserList: (k: "watching" | "toWatch" | "watched", id: string) => void; }) {
+export function Home({ animes, collections, settings, go, addUserList, isInitialLoading }: { animes: Anime[]; collections: AppData["collections"]; settings: SiteSettings; go: (p: Page, id?: string) => void; addUserList: (k: "watching" | "toWatch" | "watched", id: string) => void; isInitialLoading?: boolean; }) {
   const slides = (settings.heroBanners?.length ? settings.heroBanners : [{ id: "legacy", animeId: settings.heroAnimeId, imageUrl: settings.heroBannerUrl }]).slice(0, 10);
   const [slideIndex, setSlideIndex] = useState(0);
   useEffect(() => {
@@ -26,7 +26,22 @@ export function Home({ animes, collections, settings, go, addUserList }: { anime
   const POPULAR_INITIAL = 18;
   const [popularExpanded, setPopularExpanded] = useState(false);
   const popularVisible = popularExpanded ? popularSorted : popularSorted.slice(0, POPULAR_INITIAL);
-  if (!hero) return <EmptyContent home title="No anime added yet" text="Use the admin panel to add anime, hero banners, news, and collections." />;
+  // v16 FIX: While the initial server fetch is in progress AND we have no
+  // cached anime, show a minimal loading indicator instead of the misleading
+  // "No anime added yet" message. The empty state only shows AFTER the server
+  // confirms the library is genuinely empty.
+  if (!hero) {
+    if (isInitialLoading) {
+      return (
+        <div className="page-shell" style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: "60vh" }}>
+          <div className="home-loader" aria-label="Loading">
+            <div className="home-loader-spinner" />
+          </div>
+        </div>
+      );
+    }
+    return <EmptyContent home title="No anime added yet" text="Use the admin panel to add anime, hero banners, news, and collections." />;
+  }
   return (
     <section>
       <div className={`home-hero hero-size-${settings.heroBannerSize || "leaderboard"}`}>

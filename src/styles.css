@@ -191,6 +191,19 @@ main { min-height: calc(100vh - var(--nav-h)); padding-top: var(--nav-h); }
 .empty-state h1 { font-size: 22px; color: #fff; margin-bottom: 8px; font-weight: 700; }
 .empty-state p { font-size: 14px; color: var(--muted); }
 
+/* v16: Minimal loading spinner shown while the initial server fetch is in
+   progress. Replaces the misleading "No anime added yet" flash on first
+   visit (or when the cache is empty). Small, centered, non-intrusive. */
+.home-loader { display: flex; align-items: center; justify-content: center; }
+.home-loader-spinner {
+  width: 40px; height: 40px;
+  border: 3px solid rgba(255, 255, 255, 0.12);
+  border-top-color: var(--accent, #4ade80);
+  border-radius: 50%;
+  animation: home-loader-spin 0.7s linear infinite;
+}
+@keyframes home-loader-spin { to { transform: rotate(360deg); } }
+
 /* Home page empty state: big, centered, professional. No gray bar. */
 .home-empty-state {
   min-height: calc(100vh - var(--nav-h));

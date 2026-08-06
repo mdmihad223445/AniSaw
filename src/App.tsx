@@ -82,10 +82,28 @@ export default function App() {
   const [animeToSave, setAnimeToSave] = useState("");
   const [smartSearchOpen, setSmartSearchOpen] = useState(false);
   const manifestUrlRef = useRef("");
+  // v16 FIX: Track whether the initial data fetch from the server has
+  // completed. While this is true AND animes is empty, we show a minimal
+  // loading indicator instead of "No anime added yet" — that empty-state
+  // message was misleading during the brief loading window on first visit
+  // (or when the cache was empty/stale).
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(() => {
+    try {
+      const cached = localStorage.getItem("anisaw:data-cache");
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (parsed && Array.isArray(parsed.animes) && parsed.animes.length > 0) {
+          return false; // We have cached anime — no need to show a loader
+        }
+      }
+    } catch {}
+    return true; // No cache or empty cache — show loader until server responds
+  });
 
   useEffect(() => {
     seedData().then(async (loaded) => {
       setData(loaded);
+      setIsInitialLoading(false);
       // v13: Update the localStorage cache so the next page load is instant.
       // seedData() already calls writeCache() internally, but we also write
       // here as a safety net.
@@ -125,7 +143,15 @@ export default function App() {
       const sharedCollection = new URLSearchParams(window.location.search).get("collection");
       const path = window.location.pathname;
       const findAnimeBySlug = (value: string) => loaded.animes.find((anime) => animeMatchesSlug(anime, value));
-      if (path === "/" || path === "/home") setPage("home");
+      // v16 FIX: domain.com and domain.com/home are BOTH home. If someone
+      // visits /home directly (old bookmark), redirect to / so the URL bar
+      // shows the clean root URL.
+      if (path === "/home") {
+        window.history.replaceState(null, "", "/");
+        setPage("home");
+      } else if (path === "/") {
+        setPage("home");
+      }
       else if (path === "/catalog") setPage("catalog");
       else if (path === "/news") setPage("news");
       else if (path === "/collections" || path === "/collection") setPage("collections");
@@ -341,7 +367,7 @@ export default function App() {
       if (next === "article") setArticleId(id);
       else setActiveId(id);
     }
-    const path = next === "home" ? "/home"
+    const path = next === "home" ? "/"
       : next === "anime" && id ? `/${encodeURIComponent(animeSlug(data?.animes.find((anime) => anime.id === id || animeMatchesSlug(anime, id)) ?? ({ id, title: id } as Anime)))}`
       : next === "collectionView" && id ? `/collection/${encodeURIComponent(id)}`
       : next === "collections" ? "/collection"
@@ -495,7 +521,7 @@ export default function App() {
       <Nav page={page} go={go} search={search} setSearch={setSearch} smartResults={smartResults} smartSearchOpen={smartSearchOpen} setSmartSearchOpen={setSmartSearchOpen} user={currentUser} settings={data.settings} installApp={installApp} openModal={setModal} logout={logout} />
       {message && <button key={toastId} className={/wrong|failed|fail|canceled|cancelled|locked|early|error|invalid|cannot|denied|not authenticated|not found|too many|rate limit|too large|upgrade required/i.test(message) ? "toast error" : "toast success"} onClick={() => setRawMessage("")}>{message}</button>}
       <main>
-        {page === "home" && <Home animes={data.animes} collections={data.collections.filter((c) => !c.ownerId || c.ownerId === currentUser?.id)} settings={data.settings} go={go} addUserList={addUserList} />}
+        {page === "home" && <Home animes={data.animes} collections={data.collections.filter((c) => !c.ownerId || c.ownerId === currentUser?.id)} settings={data.settings} go={go} addUserList={addUserList} isInitialLoading={isInitialLoading} />}
         {page === "catalog" && <Catalog animes={filtered} go={go} settings={data.settings} />}
         {page === "news" && <News articles={data.news} go={go} />}
         {page === "collections" && <Collections data={data} currentUser={currentUser} commit={commit} openModal={setModal} setMessage={setMessage} go={go} />}
