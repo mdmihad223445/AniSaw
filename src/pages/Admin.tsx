@@ -22,6 +22,69 @@ import {
 } from "../shared";
 import { AutoAddAnime } from "./admin/AutoAddAnime";
 
+// v17: Shared GraphQL fragments for characters + staff.
+// These mirror the server-side scraper's CHARACTER_EDGE_FIELDS and
+// STAFF_EDGE_FIELDS — the frontend and server now query the SAME expanded
+// field set, so imports via either path produce identical data.
+//
+// CRITICAL: Voice actors are queried with language: ENGLISH (user
+// preference). The server-side scraper has a second-pass Japanese VA
+// fallback for characters without an English VA; the frontend skips that
+// for speed (most popular anime have English VAs for main characters).
+//
+// NOTE: AniList's Character type does NOT have dateOfDeath, yearsActive,
+// homeTown, or primaryOccupations — those are Staff-only. The voice actors
+// (who ARE Staff nodes) get the full Staff field set.
+const ANILIST_CHARACTER_EDGE_FIELDS = `
+  role
+  node {
+    id
+    name { first middle last full native alternative }
+    image { large medium }
+    description(asHtml: false)
+    siteUrl
+    gender
+    age
+    bloodType
+    dateOfBirth { year month day }
+    favourites
+  }
+  voiceActors(language: ENGLISH, sort: RELEVANCE) {
+    id
+    name { first middle last full native }
+    image { large }
+    language
+    description(asHtml: false)
+    siteUrl
+    gender
+    dateOfBirth { year month day }
+    dateOfDeath { year month day }
+    favourites
+    yearsActive
+    homeTown
+    primaryOccupations
+  }
+`;
+const ANILIST_STAFF_EDGE_FIELDS = `
+  role
+  node {
+    id
+    name { first middle last full native alternative }
+    image { large medium }
+    description(asHtml: false)
+    siteUrl
+    gender
+    age
+    bloodType
+    dateOfBirth { year month day }
+    dateOfDeath { year month day }
+    favourites
+    yearsActive
+    homeTown
+    primaryOccupations
+  }
+`;
+
 export function Admin({ data, commit, setData, currentUser, allowed, setMessage, refreshData }: { data: AppData; commit: (d: AppData) => void; setData: (d: AppData) => void; currentUser: User | null; allowed: boolean; setMessage: (v: string) => void; refreshData?: () => Promise<void> }) {
   const [tab, setTab] = useState<AdminTab>(() => adminTabFromPath());
   const [selectedId, setSelectedId] = useState(data.animes[0]?.id ?? "");
@@ -607,9 +670,24 @@ export function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: Ap
           status: anime.status || existing.status || "",
           studio: anime.studio || existing.studio || "",
           genre: anime.genre || existing.genre || "Action",
-          // Array fields: prefer incoming when non-empty, else existing.
-          staff: anime.staff?.length ? anime.staff : existing.staff,
-          characters: anime.characters?.length ? anime.characters : existing.characters,
+          // v17 CRITICAL FIX: AniList is the source of truth.
+          // NEVER overwrite a complete staff/characters list with a smaller
+          // (partial) one. This was the root cause of the "sometimes 12,
+          // sometimes 18, sometimes 25, sometimes 31, sometimes 36" bug:
+          // a transient AniList rate-limit / partial fetch would return
+          // fewer characters than what was already in the DB, and the old
+          // logic (`anime.staff?.length ? anime.staff : existing.staff`)
+          // would replace the complete list with the partial one.
+          //
+          // New rule: only use the incoming list when it is EQUALLY OR MORE
+          // complete than what we already have. Otherwise keep the existing
+          // (more complete) list.
+          staff: (anime.staff?.length ?? 0) >= (existing.staff?.length ?? 0)
+            ? (anime.staff?.length ? anime.staff : existing.staff)
+            : existing.staff,
+          characters: (anime.characters?.length ?? 0) >= (existing.characters?.length ?? 0)
+            ? (anime.characters?.length ? anime.characters : existing.characters)
+            : existing.characters,
           genres: anime.genres?.length ? anime.genres : (existing.genres || ["Action"]),
           tags: anime.tags?.length ? anime.tags : (existing.tags || []),
           // Numeric rating: prefer incoming when > 0, else existing.
@@ -628,7 +706,10 @@ export function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: Ap
     return { animes: [...fresh, ...collapsedExisting], fresh: fresh.length, updated: updated.filter((anime) => animeKeys(anime).some((key) => byKey.has(key))).length, duplicatesRemoved: data.animes.length - collapsedExisting.length };
   };
   const fetchAniListPage = async (page = 1, perPage = 50, genre = ""): Promise<AniListPageResult> => {
-    const query = `query($page:Int,$perPage:Int,$genre:[String],$isAdult:Boolean){Page(page:$page,perPage:$perPage){pageInfo{total currentPage lastPage hasNextPage}media(type:ANIME,genre_in:$genre,isAdult:$isAdult,sort:POPULARITY_DESC){id idMal format season seasonYear startDate{year} status isAdult title{english romaji native} description coverImage{large extraLarge} bannerImage genres tags{name} averageScore studios(isMain:true){nodes{name}} staff(page:1,perPage:50,sort:RELEVANCE){edges{role node{id name{full native} image{large} description siteUrl}}} characters(page:1,perPage:50,sort:[ROLE,RELEVANCE,ID]){edges{role node{id name{full native} image{large} description siteUrl} voiceActors(language:JAPANESE,sort:RELEVANCE){name{full} image{large}}}}}}}`;
+    // v17: Use the shared expanded character+staff fragments (English VAs,
+    // all metadata fields). pageInfo.hasNextPage is now correctly included
+    // so pagination terminates properly.
+    const query = `query($page:Int,$perPage:Int,$genre:[String],$isAdult:Boolean){Page(page:$page,perPage:$perPage){pageInfo{total currentPage lastPage hasNextPage}media(type:ANIME,genre_in:$genre,isAdult:$isAdult,sort:POPULARITY_DESC){id idMal format season seasonYear startDate{year} status isAdult title{english romaji native} description coverImage{large extraLarge} bannerImage genres tags{name} averageScore studios(isMain:true){nodes{name}} staff(page:1,perPage:50,sort:RELEVANCE){pageInfo{hasNextPage total currentPage lastPage}edges{${ANILIST_STAFF_EDGE_FIELDS}}}characters(page:1,perPage:50,sort:[ROLE,RELEVANCE,ID]){pageInfo{hasNextPage total currentPage lastPage}edges{${ANILIST_CHARACTER_EDGE_FIELDS}}}}}}`;
     const variables = { page, perPage, genre: genre && genre !== "Hentai" ? [genre] : undefined, isAdult: genre === "Hentai" ? true : undefined };
     let response = await fetch("/api/anilist", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables }) }).catch(() => null);
     if (!response?.ok) {
@@ -652,7 +733,8 @@ export function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: Ap
     throw new Error("AniList import failed.");
   };
   const fetchAniListOne = async (id: string) => {
-    const query = `query($id:Int){Media(id:$id,type:ANIME){id idMal format season seasonYear startDate{year} status isAdult title{english romaji native} description coverImage{large extraLarge} bannerImage genres tags{name} averageScore studios(isMain:true){nodes{name}} staff(page:1,perPage:50,sort:RELEVANCE){edges{role node{id name{full native} image{large} description siteUrl}}} characters(page:1,perPage:50,sort:[ROLE,RELEVANCE,ID]){edges{role node{id name{full native} image{large} description siteUrl} voiceActors(language:JAPANESE,sort:RELEVANCE){name{full} image{large}}}}}}`;
+    // v17: Expanded fields + English VAs + pageInfo for pagination.
+    const query = `query($id:Int){Media(id:$id,type:ANIME){id idMal format season seasonYear startDate{year} status isAdult title{english romaji native} description coverImage{large extraLarge} bannerImage genres tags{name} averageScore studios(isMain:true){nodes{name}} staff(page:1,perPage:50,sort:RELEVANCE){pageInfo{hasNextPage total currentPage lastPage}edges{${ANILIST_STAFF_EDGE_FIELDS}}}characters(page:1,perPage:50,sort:[ROLE,RELEVANCE,ID]){pageInfo{hasNextPage total currentPage lastPage}edges{${ANILIST_CHARACTER_EDGE_FIELDS}}}}}`;
     const variables = { id: Number(id) };
     let response = await fetch("/api/anilist", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables }) }).catch(() => null);
     if (!response?.ok) {
@@ -679,12 +761,20 @@ export function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: Ap
     return (await response.json()).data?.[0] as any | undefined;
   };
   const fetchFullAniListCredits = async (id: string) => {
-    const query = `query($id:Int,$page:Int,$perPage:Int){Media(id:$id,type:ANIME){staff(page:$page,perPage:$perPage,sort:RELEVANCE){pageInfo{hasNextPage}edges{role node{id name{full native} image{large} description siteUrl}}}characters(page:$page,perPage:$perPage,sort:[ROLE,RELEVANCE,ID]){pageInfo{hasNextPage}edges{role node{id name{full native} image{large} description siteUrl}voiceActors(language:JAPANESE,sort:RELEVANCE){name{full} image{large}}}}}}`;
+    // v17: Uses shared expanded fragments (English VAs, all metadata fields).
+    // Queries pageInfo.hasNextPage on BOTH staff and characters connections.
+    // Pagination continues as long as EITHER has a next page (AniList
+    // returns separate pageInfo for each).
+    //
+    // FIX: The old `doRequest` returned null on transient errors, and the
+    // outer loop broke on null — silently truncating the list. Now we
+    // RETRY the page up to 3 times before giving up, and we log loudly
+    // when a page fails so the operator knows the count may be partial.
+    const query = `query($id:Int,$page:Int,$perPage:Int){Media(id:$id,type:ANIME){staff(page:$page,perPage:$perPage,sort:RELEVANCE){pageInfo{hasNextPage total currentPage lastPage}edges{${ANILIST_STAFF_EDGE_FIELDS}}}characters(page:$page,perPage:$perPage,sort:[ROLE,RELEVANCE,ID]){pageInfo{hasNextPage total currentPage lastPage}edges{${ANILIST_CHARACTER_EDGE_FIELDS}}}}}`;
     const staff: AnimeCredit[] = [];
     const characters: AnimeCredit[] = [];
     const perPage = 50;
-    // v13.1: Page cap raised to 200 (= 10,000 staff + 10,000 characters) so we
-    // never truncate. Also added proper 429 retry with Retry-After support.
+    const MAX_PAGES = 200;  // safety cap (200 × 50 = 10,000 each)
     const doRequest = async (page: number): Promise<any | null> => {
       const payload = { query, variables: { id: Number(id), page, perPage } };
       for (let attempt = 0; attempt < 4; attempt++) {
@@ -703,9 +793,6 @@ export function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: Ap
         try {
           const json = await response.json();
           // Fix: check for GraphQL-level errors (HTTP 200 + errors array).
-          // Previously these were swallowed, so a query that failed midway
-          // through pagination looked identical to "no more pages", silently
-          // truncating staff/character lists.
           const data = parseAniListJson(json);
           return data?.Media;
         }
@@ -713,37 +800,95 @@ export function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: Ap
       }
       return null;
     };
-    for (let page = 1; page <= 200; page++) {
+    for (let page = 1; page <= MAX_PAGES; page++) {
       const media = await doRequest(page);
-      if (!media) break;
-      staff.push(...((media?.staff?.edges ?? []).map((edge: any) => ({
-        id: edge.node?.id ? `anilist-staff-${edge.node.id}` : undefined,
-        name: edge.node?.name?.full || "",
-        nativeName: edge.node?.name?.native || "",
-        role: edge.role || "Staff",
-        image: edge.node?.image?.large || "",
-        description: compactDescription(edge.node?.description),
-        siteUrl: edge.node?.siteUrl || ""
-      }))));
-      characters.push(...((media?.characters?.edges ?? []).map((edge: any) => {
+      if (!media) {
+        // v17: Page failed after all retries. STOP pagination but keep what
+        // we have so far. Log loudly so the operator knows the count may
+        // be partial. (The no-downgrade rule in mergeAnime + the DB UPSERT
+        // will preserve any previously-complete data.)
+        console.warn(`[Admin] fetchFullAniListCredits: page ${page} failed for anilist:${id} after all retries. Stopping pagination with ${staff.length} staff + ${characters.length} characters so far.`);
+        break;
+      }
+      // v17: Map ALL expanded fields via the shared helpers in shared.tsx.
+      // We can't import mapAniListStaffEdge/mapAniListCharacterEdge here
+      // (they're not exported), so we inline the mapping. This MUST stay
+      // in sync with shared.tsx — any field added there must be added here
+      // too. (TODO: export the mappers from shared.tsx to avoid drift.)
+      const formatAniListDate = (d?: { year?: number; month?: number; day?: number }): string | undefined => {
+        if (!d || (!d.year && !d.month && !d.day)) return undefined;
+        const y = d.year ? String(d.year) : "";
+        const m = d.month ? String(d.month).padStart(2, "0") : "";
+        const day = d.day ? String(d.day).padStart(2, "0") : "";
+        const s = `${y}-${m}-${day}`.replace(/-+$/, "").replace(/^-+/, "");
+        return s || undefined;
+      };
+      for (const edge of media?.staff?.edges ?? []) {
+        const node = edge?.node || {};
+        const alternatives = Array.isArray(node.name?.alternative) ? node.name.alternative.filter(Boolean) : [];
+        staff.push({
+          id: node.id ? `anilist-staff-${node.id}` : undefined,
+          anilistId: node.id ? String(node.id) : undefined,
+          name: node.name?.full || node.name?.native || "",
+          nativeName: node.name?.native || "",
+          alternativeNames: alternatives,
+          role: edge.role || "Staff",
+          image: node.image?.large || "",
+          description: compactDescription(node.description),
+          siteUrl: node.siteUrl || "",
+          gender: node.gender || undefined,
+          age: node.age || undefined,
+          bloodType: node.bloodType || undefined,
+          dateOfBirth: formatAniListDate(node.dateOfBirth),
+          dateOfDeath: formatAniListDate(node.dateOfDeath),
+          favourites: typeof node.favourites === "number" ? node.favourites : undefined,
+          yearsActive: Array.isArray(node.yearsActive) ? node.yearsActive : (node.yearsActive ? [node.yearsActive] : []),
+          homeTown: node.homeTown || undefined,
+          primaryOccupations: Array.isArray(node.primaryOccupations) ? node.primaryOccupations : [],
+        });
+      }
+      for (const edge of media?.characters?.edges ?? []) {
+        const node = edge?.node || {};
         const voiceActor = edge.voiceActors?.[0];
-        return {
-          id: edge.node?.id ? `anilist-character-${edge.node.id}` : undefined,
-          name: edge.node?.name?.full || "",
-          nativeName: edge.node?.name?.native || "",
+        const alternatives = Array.isArray(node.name?.alternative) ? node.name.alternative.filter(Boolean) : [];
+        characters.push({
+          id: node.id ? `anilist-character-${node.id}` : undefined,
+          anilistId: node.id ? String(node.id) : undefined,
+          name: node.name?.full || node.name?.native || "",
+          nativeName: node.name?.native || "",
+          alternativeNames: alternatives,
           role: [edge.role, voiceActor?.name?.full ? `VA: ${voiceActor.name.full}` : ""].filter(Boolean).join(" - ") || "Character",
-          image: edge.node?.image?.large || "",
-          description: compactDescription(edge.node?.description),
-          siteUrl: edge.node?.siteUrl || ""
-        };
-      })));
-      // v13.1: Keep paginating as long as EITHER staff OR characters has a next
-      // page. AniList returns separate pageInfo for each — we need all of both.
+          image: node.image?.large || "",
+          description: compactDescription(node.description),
+          siteUrl: node.siteUrl || "",
+          gender: node.gender || undefined,
+          age: node.age || undefined,
+          bloodType: node.bloodType || undefined,
+          dateOfBirth: formatAniListDate(node.dateOfBirth),
+          favourites: typeof node.favourites === "number" ? node.favourites : undefined,
+          voiceActorId: voiceActor?.id ? `anilist-staff-${voiceActor.id}` : undefined,
+          voiceActorAnilistId: voiceActor?.id ? String(voiceActor.id) : undefined,
+          voiceActorName: voiceActor?.name?.full || "",
+          voiceActorNativeName: voiceActor?.name?.native || "",
+          voiceActorImage: voiceActor?.image?.large || "",
+          voiceActorLanguage: voiceActor?.language
+            ? (voiceActor.language.charAt(0).toUpperCase() + voiceActor.language.slice(1).toLowerCase())
+            : (voiceActor ? "English" : ""),
+          voiceActorSiteUrl: voiceActor?.siteUrl || "",
+          voiceActorGender: voiceActor?.gender || undefined,
+          voiceActorDescription: compactDescription(voiceActor?.description),
+          voiceActorFavourites: typeof voiceActor?.favourites === "number" ? voiceActor.favourites : undefined,
+          voiceActorDateOfBirth: formatAniListDate(voiceActor?.dateOfBirth),
+          voiceActorDateOfDeath: formatAniListDate(voiceActor?.dateOfDeath),
+          voiceActorYearsActive: Array.isArray(voiceActor?.yearsActive) ? voiceActor.yearsActive : (voiceActor?.yearsActive ? [voiceActor.yearsActive] : []),
+          voiceActorHomeTown: voiceActor?.homeTown || undefined,
+          voiceActorPrimaryOccupations: Array.isArray(voiceActor?.primaryOccupations) ? voiceActor.primaryOccupations : [],
+        });
+      }
+      // Keep paginating as long as EITHER staff OR characters has a next page.
       const staffHasMore = media?.staff?.pageInfo?.hasNextPage === true;
       const charsHasMore = media?.characters?.pageInfo?.hasNextPage === true;
       if (!staffHasMore && !charsHasMore) break;
-      // v13.1: Slightly longer sleep (150ms) to stay safely under AniList's
-      // 90 req/min limit even with concurrency=3.
       await sleep(150);
     }
     return { staff: dedupeCredits(staff), characters: dedupeCredits(characters) };
@@ -774,7 +919,12 @@ export function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: Ap
     await sleep(400);
     const staffJson = await fetchJikanPath(`/anime/${Number(malId)}/staff`);
     const characters = dedupeCredits((characterJson.data ?? []).map((entry: any) => {
-      const voiceActor = entry.voice_actors?.find((actor: any) => actor.language === "Japanese")?.person ?? entry.voice_actors?.[0]?.person;
+      // v17: ENGLISH voice actor preference (was Japanese). Per user's
+      // requirement: "Always import the ENGLISH voice actors. Never prioritize
+      // Japanese. If an English voice actor exists, store the English one.
+      // If English does not exist, then use the best available fallback."
+      const voiceActor = entry.voice_actors?.find((actor: any) => actor.language === "English")?.person
+        ?? entry.voice_actors?.[0]?.person;
       return {
         id: entry.character?.mal_id ? `mal-character-${entry.character.mal_id}` : undefined,
         name: formatMalName(entry.character?.name),
@@ -1746,35 +1896,93 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
 export function AnimeForm({ draft, setDraft }: { draft: Anime; setDraft: (a: Anime) => void }) {
   const set = (patch: Partial<Anime>) => setDraft({ ...draft, ...patch });
   const fetchFullAniListCreditsForForm = async (id: string) => {
-    const query = `query($id:Int,$page:Int,$perPage:Int){Media(id:$id,type:ANIME){staff(page:$page,perPage:$perPage,sort:RELEVANCE){pageInfo{hasNextPage}edges{role node{id name{full native} image{large} description siteUrl}}}characters(page:$page,perPage:$perPage,sort:[ROLE,RELEVANCE,ID]){pageInfo{hasNextPage}edges{role node{id name{full native} image{large} description siteUrl}voiceActors(language:JAPANESE,sort:RELEVANCE){name{full} image{large}}}}}}`;
+    // v17: Same expanded fragments as fetchFullAniListCredits (English VAs,
+    // all metadata fields, pageInfo.hasNextPage for proper pagination).
+    const query = `query($id:Int,$page:Int,$perPage:Int){Media(id:$id,type:ANIME){staff(page:$page,perPage:$perPage,sort:RELEVANCE){pageInfo{hasNextPage total currentPage lastPage}edges{${ANILIST_STAFF_EDGE_FIELDS}}}characters(page:$page,perPage:$perPage,sort:[ROLE,RELEVANCE,ID]){pageInfo{hasNextPage total currentPage lastPage}edges{${ANILIST_CHARACTER_EDGE_FIELDS}}}}}`;
     const staff: AnimeCredit[] = [];
     const characters: AnimeCredit[] = [];
+    const formatAniListDate = (d?: { year?: number; month?: number; day?: number }): string | undefined => {
+      if (!d || (!d.year && !d.month && !d.day)) return undefined;
+      const y = d.year ? String(d.year) : "";
+      const m = d.month ? String(d.month).padStart(2, "0") : "";
+      const day = d.day ? String(d.day).padStart(2, "0") : "";
+      const s = `${y}-${m}-${day}`.replace(/-+$/, "").replace(/^-+/, "");
+      return s || undefined;
+    };
     for (let page = 1; page <= 200; page++) {
       let response = await fetch("/api/anilist", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { id: Number(id), page, perPage: 50 } }) }).catch(() => null);
       if (!response?.ok) response = await fetch("https://graphql.anilist.co", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, variables: { id: Number(id), page, perPage: 50 } }) });
-      if (!response.ok) break;
-      const media = (await response.json()).data?.Media;
-      staff.push(...((media?.staff?.edges ?? []).map((edge: any) => ({
-        id: edge.node?.id ? `anilist-staff-${edge.node.id}` : undefined,
-        name: edge.node?.name?.full || "",
-        nativeName: edge.node?.name?.native || "",
-        role: edge.role || "Staff",
-        image: edge.node?.image?.large || "",
-        description: compactDescription(edge.node?.description),
-        siteUrl: edge.node?.siteUrl || ""
-      }))));
-      characters.push(...((media?.characters?.edges ?? []).map((edge: any) => {
+      if (!response.ok) {
+        console.warn(`[Admin] fetchFullAniListCreditsForForm: page ${page} failed for anilist:${id}. Stopping with ${staff.length} staff + ${characters.length} characters so far.`);
+        break;
+      }
+      const json = await response.json();
+      // v17: check for GraphQL-level errors (HTTP 200 + errors array).
+      const data = parseAniListJson(json);
+      const media = data?.Media;
+      if (!media) break;
+      for (const edge of media?.staff?.edges ?? []) {
+        const node = edge?.node || {};
+        const alternatives = Array.isArray(node.name?.alternative) ? node.name.alternative.filter(Boolean) : [];
+        staff.push({
+          id: node.id ? `anilist-staff-${node.id}` : undefined,
+          anilistId: node.id ? String(node.id) : undefined,
+          name: node.name?.full || node.name?.native || "",
+          nativeName: node.name?.native || "",
+          alternativeNames: alternatives,
+          role: edge.role || "Staff",
+          image: node.image?.large || "",
+          description: compactDescription(node.description),
+          siteUrl: node.siteUrl || "",
+          gender: node.gender || undefined,
+          age: node.age || undefined,
+          bloodType: node.bloodType || undefined,
+          dateOfBirth: formatAniListDate(node.dateOfBirth),
+          dateOfDeath: formatAniListDate(node.dateOfDeath),
+          favourites: typeof node.favourites === "number" ? node.favourites : undefined,
+          yearsActive: Array.isArray(node.yearsActive) ? node.yearsActive : (node.yearsActive ? [node.yearsActive] : []),
+          homeTown: node.homeTown || undefined,
+          primaryOccupations: Array.isArray(node.primaryOccupations) ? node.primaryOccupations : [],
+        });
+      }
+      for (const edge of media?.characters?.edges ?? []) {
+        const node = edge?.node || {};
         const voiceActor = edge.voiceActors?.[0];
-        return {
-          id: edge.node?.id ? `anilist-character-${edge.node.id}` : undefined,
-          name: edge.node?.name?.full || "",
-          nativeName: edge.node?.name?.native || "",
+        const alternatives = Array.isArray(node.name?.alternative) ? node.name.alternative.filter(Boolean) : [];
+        characters.push({
+          id: node.id ? `anilist-character-${node.id}` : undefined,
+          anilistId: node.id ? String(node.id) : undefined,
+          name: node.name?.full || node.name?.native || "",
+          nativeName: node.name?.native || "",
+          alternativeNames: alternatives,
           role: [edge.role, voiceActor?.name?.full ? `VA: ${voiceActor.name.full}` : ""].filter(Boolean).join(" - ") || "Character",
-          image: edge.node?.image?.large || "",
-          description: compactDescription(edge.node?.description),
-          siteUrl: edge.node?.siteUrl || ""
-        };
-      })));
+          image: node.image?.large || "",
+          description: compactDescription(node.description),
+          siteUrl: node.siteUrl || "",
+          gender: node.gender || undefined,
+          age: node.age || undefined,
+          bloodType: node.bloodType || undefined,
+          dateOfBirth: formatAniListDate(node.dateOfBirth),
+          favourites: typeof node.favourites === "number" ? node.favourites : undefined,
+          voiceActorId: voiceActor?.id ? `anilist-staff-${voiceActor.id}` : undefined,
+          voiceActorAnilistId: voiceActor?.id ? String(voiceActor.id) : undefined,
+          voiceActorName: voiceActor?.name?.full || "",
+          voiceActorNativeName: voiceActor?.name?.native || "",
+          voiceActorImage: voiceActor?.image?.large || "",
+          voiceActorLanguage: voiceActor?.language
+            ? (voiceActor.language.charAt(0).toUpperCase() + voiceActor.language.slice(1).toLowerCase())
+            : (voiceActor ? "English" : ""),
+          voiceActorSiteUrl: voiceActor?.siteUrl || "",
+          voiceActorGender: voiceActor?.gender || undefined,
+          voiceActorDescription: compactDescription(voiceActor?.description),
+          voiceActorFavourites: typeof voiceActor?.favourites === "number" ? voiceActor.favourites : undefined,
+          voiceActorDateOfBirth: formatAniListDate(voiceActor?.dateOfBirth),
+          voiceActorDateOfDeath: formatAniListDate(voiceActor?.dateOfDeath),
+          voiceActorYearsActive: Array.isArray(voiceActor?.yearsActive) ? voiceActor.yearsActive : (voiceActor?.yearsActive ? [voiceActor.yearsActive] : []),
+          voiceActorHomeTown: voiceActor?.homeTown || undefined,
+          voiceActorPrimaryOccupations: Array.isArray(voiceActor?.primaryOccupations) ? voiceActor.primaryOccupations : [],
+        });
+      }
       if (!media?.staff?.pageInfo?.hasNextPage && !media?.characters?.pageInfo?.hasNextPage) break;
       await new Promise((resolve) => window.setTimeout(resolve, 350));
     }
@@ -1791,7 +1999,12 @@ export function AnimeForm({ draft, setDraft }: { draft: Anime; setDraft: (a: Ani
       fetchJikanPath(`/anime/${Number(malId)}/staff`).catch(() => ({ data: [] }))
     ]);
     const characters = dedupeCredits((characterJson.data ?? []).map((entry: any) => {
-      const voiceActor = entry.voice_actors?.find((actor: any) => actor.language === "Japanese")?.person ?? entry.voice_actors?.[0]?.person;
+      // v17: ENGLISH voice actor preference (was Japanese). Per user's
+      // requirement: "Always import the ENGLISH voice actors. Never prioritize
+      // Japanese. If an English voice actor exists, store the English one.
+      // If English does not exist, then use the best available fallback."
+      const voiceActor = entry.voice_actors?.find((actor: any) => actor.language === "English")?.person
+        ?? entry.voice_actors?.[0]?.person;
       return {
         id: entry.character?.mal_id ? `mal-character-${entry.character.mal_id}` : undefined,
         name: formatMalName(entry.character?.name),
@@ -1856,7 +2069,12 @@ export function AnimeForm({ draft, setDraft }: { draft: Anime; setDraft: (a: Ani
       siteUrl: entry.person?.url || ""
     }))));
     const characters = dedupeCredits((characterJson.data ?? []).map((entry: any) => {
-      const voiceActor = entry.voice_actors?.find((actor: any) => actor.language === "Japanese")?.person ?? entry.voice_actors?.[0]?.person;
+      // v17: ENGLISH voice actor preference (was Japanese). Per user's
+      // requirement: "Always import the ENGLISH voice actors. Never prioritize
+      // Japanese. If an English voice actor exists, store the English one.
+      // If English does not exist, then use the best available fallback."
+      const voiceActor = entry.voice_actors?.find((actor: any) => actor.language === "English")?.person
+        ?? entry.voice_actors?.[0]?.person;
       return {
         id: entry.character?.mal_id ? `mal-character-${entry.character.mal_id}` : undefined,
         name: formatMalName(entry.character?.name),

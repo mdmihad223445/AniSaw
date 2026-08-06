@@ -25,31 +25,15 @@ import {
   createLimiter,
 } from "./auto-add-net.js";
 import { buildMegaPlayUrl } from "./megaplay.js";
-// v18: Use the token-bucket limiter from perf.js for AniList (allows parallel
-// bursts of up to 5 concurrent requests instead of strict serialization).
-// Keep the old createLimiter for Jikan + MegaPlay (their rate limits are
-// stricter and per-IP, not per-token-bucket).
-import { tokenBucket, ttlCache, setupHttpKeepAlive } from "./perf.js";
-
-setupHttpKeepAlive();
 
 const ANILIST_API = "https://graphql.anilist.co";
 const JIKAN_API = "https://api.jikan.moe";
 
-// v18: AniList now uses a token-bucket (capacity=5, refill=666ms) instead
-// of a serialized queue. This allows 5 concurrent requests to fire
-// instantly on a burst, then steady-state at 1 req / 666ms — matching
-// AniList's 90 req/min budget exactly.
-const anilistLimit = tokenBucket({ capacity: 5, refillIntervalMs: 666 });
-// v18-compat: expose .penalize on the bucket (it already has it). Old code
-// calls anilistLimit.penalize() — tokenBucket already exposes this.
+// TURBO MODE v2 — 0ms gap. Per-host serialization only.
+// (Same as the tool — relies on penalize() being called on 429s.)
+const anilistLimit = createLimiter(0);
 const jikanLimit = createLimiter(0);
 const megaplayLimit = createLimiter(0);
-
-// v18: Cache for batchGetAniListNodes results — the franchise BFS often
-// requests the same AniList ID multiple times across recoverMissingNodes
-// rounds. Caching eliminates the redundant batched GraphQL calls.
-const anilistNodeCache = ttlCache({ ttlMs: 60 * 60 * 1000 }); // 1 hour
 
 const ANILIST_BACKOFF = [5000, 15000, 45000, 90000];
 
@@ -198,76 +182,54 @@ async function anilistPost(query, variables = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Single-node fetchers (with v18 caching)
+// Single-node fetchers (VERBATIM)
 // ---------------------------------------------------------------------------
 
 export async function getAniListById(anilistId) {
   if (!anilistId) return null;
-  // v18: Cache by AniList ID. The franchise BFS's recoverMissingNodes loop
-  // re-requests the same IDs across rounds — caching saves a full GraphQL
-  // round-trip on every re-visit.
-  return anilistNodeCache.getOrSet(`anilist:${anilistId}`, async () => {
-    const query = `
-      query ($id: Int) {
-        Media(id: $id, type: ANIME) {
-          ${MEDIA_FIELDS}
-          ${RELATION_FIELDS}
-        }
-      }`;
-    try {
-      const data = await anilistPost(query, { id: Number(anilistId) });
-      const media = data?.data?.Media;
-      return media ? toGraphNode(media) : null;
-    } catch (err) {
-      console.warn("[auto-add-scraper] getAniListById failed:", err?.message || err);
-      return null;
-    }
-  });
+  const query = `
+    query ($id: Int) {
+      Media(id: $id, type: ANIME) {
+        ${MEDIA_FIELDS}
+        ${RELATION_FIELDS}
+      }
+    }`;
+  try {
+    const data = await anilistPost(query, { id: Number(anilistId) });
+    const media = data?.data?.Media;
+    return media ? toGraphNode(media) : null;
+  } catch (err) {
+    console.warn("[auto-add-scraper] getAniListById failed:", err?.message || err);
+    return null;
+  }
 }
 
 export async function getAniListByMalId(malId) {
   if (!malId) return null;
-  // v18: Cache by MAL ID.
-  return anilistNodeCache.getOrSet(`mal:${malId}`, async () => {
-    const query = `
-      query ($idMal: Int) {
-        Media(idMal: $idMal, type: ANIME) {
-          ${MEDIA_FIELDS}
-          ${RELATION_FIELDS}
-        }
-      }`;
-    try {
-      const data = await anilistPost(query, { idMal: Number(malId) });
-      const media = data?.data?.Media;
-      return media ? toGraphNode(media) : null;
-    } catch (err) {
-      console.warn("[auto-add-scraper] getAniListByMalId failed:", err?.message || err);
-      return null;
-    }
-  });
+  const query = `
+    query ($idMal: Int) {
+      Media(idMal: $idMal, type: ANIME) {
+        ${MEDIA_FIELDS}
+        ${RELATION_FIELDS}
+      }
+    }`;
+  try {
+    const data = await anilistPost(query, { idMal: Number(malId) });
+    const media = data?.data?.Media;
+    return media ? toGraphNode(media) : null;
+  } catch (err) {
+    console.warn("[auto-add-scraper] getAniListByMalId failed:", err?.message || err);
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
-// Batch fetch via GraphQL aliases (with v18 caching + 5-way parallelism)
+// Batch fetch via GraphQL aliases (VERBATIM, with recursive halving on error)
 // ---------------------------------------------------------------------------
 
 export async function batchGetAniListNodes(anilistIds) {
   const out = new Map();
   const unique = [...new Set(anilistIds.filter(Boolean).map(Number))];
-
-  // v18: Pull every ID we already have in the cache FIRST. This often
-  // eliminates 50-90% of the batch (the franchise BFS re-requests many
-  // IDs across recoverMissingNodes rounds).
-  const remaining = [];
-  for (const id of unique) {
-    const cached = anilistNodeCache.get(`anilist:${id}`);
-    if (cached !== undefined) {
-      out.set(id, cached);
-    } else {
-      remaining.push(id);
-    }
-  }
-  if (remaining.length === 0) return out;
 
   async function fetchChunk(ids) {
     if (ids.length === 0) return;
@@ -281,12 +243,7 @@ export async function batchGetAniListNodes(anilistIds) {
       for (let i = 0; i < ids.length; i++) {
         const media = data?.data?.[`m${i}`];
         const id = ids[i];
-        if (media && id !== undefined) {
-          const node = toGraphNode(media);
-          out.set(id, node);
-          // v18: Cache the result so future batchGetAniListNodes calls skip it.
-          anilistNodeCache.set(`anilist:${id}`, node);
-        }
+        if (media && id !== undefined) out.set(id, toGraphNode(media));
       }
       return;
     } catch (error) {
@@ -300,16 +257,19 @@ export async function batchGetAniListNodes(anilistIds) {
     }
   }
 
-  // v18 TURBO: Process chunks IN PARALLEL (5 at a time — was 3). With the
-  // token-bucket limiter allowing 5 concurrent requests, this fully
-  // utilizes the burst capacity. For a 120-ID recoverMissingNodes round
-  // (6 chunks of 20), this is ~2× faster than 3-way parallelism.
+  // v16 TURBO: Process chunks IN PARALLEL (3 at a time) instead of
+  // sequentially.  Old code processed 20 IDs at a time, one chunk after
+  // another — for a 10-season franchise that was 1 chunk (fast), but for
+  // recovering missing nodes (up to 120 IDs) it was 6 sequential chunks.
+  // Now we run 3 chunks concurrently, halving the wall-clock time.
+  // The rate limiter (anilistLimit) still serializes actual HTTP requests,
+  // so this stays within AniList's rate budget.
   const CHUNK = 20;
   const chunks = [];
-  for (let i = 0; i < remaining.length; i += CHUNK) {
-    chunks.push(remaining.slice(i, i + CHUNK));
+  for (let i = 0; i < unique.length; i += CHUNK) {
+    chunks.push(unique.slice(i, i + CHUNK));
   }
-  const PARALLEL = 5;
+  const PARALLEL = 3;
   for (let i = 0; i < chunks.length; i += PARALLEL) {
     await Promise.all(chunks.slice(i, i + PARALLEL).map(fetchChunk));
   }

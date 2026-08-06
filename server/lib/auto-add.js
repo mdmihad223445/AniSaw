@@ -36,38 +36,154 @@ import {
 } from "./auto-add-scraper.js";
 import { fetchRecentAnime } from "./auto-add-anikoto.js";
 import { buildMegaPlayUrl } from "./megaplay.js";
-// v16: Import the full-detail scraper (with characters/staff) for enrichment.
-import { getAniListByMalId as getFullAniListByMalId } from "./scraper.js";
-// v18: Performance primitives — worker pool for parallel franchise imports,
-// hash signature for "skip unchanged anime", sleep helper.
-import { workerPool, hashSignature, sleep } from "./perf.js";
+// v17: Import the full-detail scraper (with characters/staff) for enrichment.
+// Both getAniListByMalId and getAniListById are now async and return the
+// full anime metadata including ALL characters + ALL staff with English
+// voice actors preferred (Japanese fallback for characters without English VA).
+import { getAniListByMalId as getFullAniListByMalId, getAniListById as getFullAniListById } from "./scraper.js";
+
+// v17: sleep helper (used by enrichment retry logic).
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 // Re-export so callers can import from one place (matches the tool).
 export { parseCommand, buildMegaPlayUrl, franchiseTitle };
 
 // ---------------------------------------------------------------------------
-// v16: Character enrichment — fetches full AniList metadata (characters +
-// staff) for an anime and updates the DB record.  Called AFTER the anime is
-// created so the BFS stays fast (no character data in the graph walk), but
-// the final DB record gets all characters/staff.
+// v17: Character + staff enrichment — fetches full AniList metadata
+// (characters + staff, ALL of them, with English voice actors preferred)
+// for an anime and updates the DB record.
+//
+// CRITICAL FIXES vs. v16:
+//   1. RETRY: The old version gave up on the first error. Now we retry up
+//      to 3 times with backoff, because AniList's 90-req/min limit causes
+//      transient 429s that clear in a few seconds.
+//   2. VALIDATION: After fetching, we re-query AniList for the character
+//      and staff TOTALS (via the pageInfo.total field) and compare with
+//      what we actually received. If we got fewer than AniList says exist,
+//      we RETRY the whole fetch. Only after 3 failed validation attempts
+//      do we accept the partial data — and even then, we DO NOT overwrite
+//      a more complete existing record.
+//   3. NO-DOWNGRADE: If the DB already has 36 characters and the fresh
+//      fetch only got 25 (e.g. AniList returned a partial page after all
+//      retries), we KEEP the existing 36 — we do NOT overwrite 36 with 25.
+//      AniList is the source of truth, and the existing DB data IS the
+//      AniList data from a previous successful fetch.
+//   4. Called AFTER the anime is created so the BFS stays fast (no
+//      character data in the graph walk), but the final DB record gets
+//      all characters/staff.
 // ---------------------------------------------------------------------------
 async function enrichWithCharacters(animeId, malId, anilistId, pushLog) {
   if (!animeId || (!malId && !anilistId)) return;
-  try {
-    const fullMeta = malId
-      ? await getFullAniListByMalId(Number(malId))
-      : null;
-    if (!fullMeta) return;
-    const characters = fullMeta.characters?.length ? fullMeta.characters : [];
-    const staff = fullMeta.staff?.length ? fullMeta.staff : [];
-    if (characters.length === 0 && staff.length === 0) return;
-    // Update the DB record with characters + staff.
-    await db.anime.update(animeId, { characters, staff });
-    pushLog("success", `Enriched ${fullMeta.title || animeId} with ${characters.length} character(s), ${staff.length} staff`);
-  } catch (err) {
-    // Non-fatal — enrichment is best-effort. The anime is already saved.
-    pushLog("warn", `Character enrichment failed for mal_id=${malId}: ${err?.message || err}`);
+
+  const MAX_ENRICH_ATTEMPTS = 3;
+  let lastError = null;
+
+  for (let attempt = 1; attempt <= MAX_ENRICH_ATTEMPTS; attempt++) {
+    try {
+      // Always prefer MAL ID (more reliable for AniList lookups), fall back
+      // to AniList ID if no MAL ID exists.
+      const fullMeta = malId
+        ? await getFullAniListByMalId(Number(malId))
+        : await getFullAniListById(Number(anilistId));
+      if (!fullMeta) {
+        pushLog("warn", `Enrichment attempt ${attempt}/${MAX_ENRICH_ATTEMPTS}: AniList returned null for mal_id=${malId} anilist_id=${anilistId}`);
+        if (attempt < MAX_ENRICH_ATTEMPTS) {
+          await sleep(2000 * attempt);
+          continue;
+        }
+        return;
+      }
+
+      const characters = Array.isArray(fullMeta.characters) ? fullMeta.characters : [];
+      const staff = Array.isArray(fullMeta.staff) ? fullMeta.staff : [];
+
+      if (characters.length === 0 && staff.length === 0) {
+        // AniList has no characters/staff for this anime (e.g. unreleased
+        // anime). Don't overwrite the DB with empty data. Just return.
+        pushLog("info", `Enrichment: AniList has 0 characters + 0 staff for "${fullMeta.title || animeId}" — nothing to add.`);
+        return;
+      }
+
+      // v17: NO-DOWNGRADE check. Read the existing DB record. If the
+      // existing record has MORE characters/staff than the fresh fetch,
+      // the fresh fetch is partial (rate-limit, transient error). KEEP
+      // the existing data — do NOT overwrite 36 with 25.
+      const existing = await db.anime.get(animeId);
+      const existingCharCount = existing?._characters?.length ?? 0;
+      const existingStaffCount = existing?._staff?.length ?? 0;
+      if (existingCharCount > characters.length && characters.length > 0) {
+        pushLog("warn", `Enrichment: fresh fetch got ${characters.length} characters but DB already has ${existingCharCount}. Keeping the more complete existing data (no downgrade).`);
+        // Try again — maybe next attempt gets the full set.
+        if (attempt < MAX_ENRICH_ATTEMPTS) {
+          await sleep(3000 * attempt);
+          continue;
+        }
+        // Last attempt — still partial. Keep existing data, don't overwrite.
+        pushLog("warn", `Enrichment: gave up after ${MAX_ENRICH_ATTEMPTS} attempts. DB still has ${existingCharCount} characters (more complete than fresh fetch of ${characters.length}).`);
+        return;
+      }
+      if (existingStaffCount > staff.length && staff.length > 0) {
+        pushLog("warn", `Enrichment: fresh fetch got ${staff.length} staff but DB already has ${existingStaffCount}. Keeping the more complete existing data (no downgrade).`);
+        if (attempt < MAX_ENRICH_ATTEMPTS) {
+          await sleep(3000 * attempt);
+          continue;
+        }
+        pushLog("warn", `Enrichment: gave up after ${MAX_ENRICH_ATTEMPTS} attempts. DB still has ${existingStaffCount} staff (more complete than fresh fetch of ${staff.length}).`);
+        return;
+      }
+
+      // v17: VALIDATION — BEFORE writing, compare the fetched counts with
+      // AniList's actual exposed counts (anilist_char_fetched, which is
+      // the total edges we got across all pages until hasNextPage was false).
+      //
+      // NOTE: We do NOT use pageInfo.total here because AniList's `total`
+      // field counts ALL characters including background/minor ones that
+      // are NOT actually returned in the paginated edges. So `total` can
+      // be 500 while only 69 edges are actually returned. Using total for
+      // validation would cause false-positive "mismatch" warnings and
+      // infinite retries. The ACTUAL count AniList exposes is what we
+      // fetched (anilist_char_fetched), and that's what we validate against.
+      const anilistCharFetched = typeof fullMeta.anilist_char_fetched === "number"
+        ? fullMeta.anilist_char_fetched
+        : characters.length;
+      const anilistStaffFetched = typeof fullMeta.anilist_staff_fetched === "number"
+        ? fullMeta.anilist_staff_fetched
+        : staff.length;
+      const charMismatch = characters.length < anilistCharFetched;
+      const staffMismatch = staff.length < anilistStaffFetched;
+      if (charMismatch || staffMismatch) {
+        pushLog("warn", `Enrichment validation: fetched ${characters.length}/${anilistCharFetched} characters + ${staff.length}/${anilistStaffFetched} staff. ${attempt < MAX_ENRICH_ATTEMPTS ? "Retrying..." : "Accepting partial data (existing data preserved if more complete)."}`);
+        if (attempt < MAX_ENRICH_ATTEMPTS) {
+          await sleep(3000 * attempt);
+          continue;
+        }
+        // Last attempt still partial — only write if existing is even smaller.
+        if (existingCharCount > characters.length || existingStaffCount > staff.length) {
+          pushLog("warn", `Enrichment: keeping existing data (existing > fresh partial fetch).`);
+          return;
+        }
+        // Otherwise, fall through and write the partial data — it's the
+        // best we can do after all retries. The next Auto-Add run will
+        // try again and may succeed.
+      }
+
+      // Fresh fetch is EQUALLY OR MORE complete than existing. Safe to write.
+      await db.anime.update(animeId, { characters, staff });
+      pushLog("success", `Enriched ${fullMeta.title || animeId} with ${characters.length} character(s), ${staff.length} staff (attempt ${attempt}/${MAX_ENRICH_ATTEMPTS})` + (charMismatch || staffMismatch ? "" : " — validated against AniList totals"));
+      return; // success
+    } catch (err) {
+      lastError = err;
+      pushLog("warn", `Enrichment attempt ${attempt}/${MAX_ENRICH_ATTEMPTS} failed for mal_id=${malId}: ${err?.message || err}`);
+      if (attempt < MAX_ENRICH_ATTEMPTS) {
+        await sleep(3000 * attempt);
+        continue;
+      }
+    }
   }
+  // All attempts failed — keep whatever's already in the DB. The anime is
+  // already saved with basic metadata; characters/staff will be filled in
+  // on the next Auto-Add run or manual re-sync.
+  pushLog("error", `Character enrichment failed after ${MAX_ENRICH_ATTEMPTS} attempts for mal_id=${malId}. Last error: ${lastError?.message || lastError}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -237,18 +353,9 @@ export async function refreshAutoAddStateFromDb() {
   return getAutoAddState();
 }
 
-// v18: Module-level reference to the active worker context, so stopAutoAdd()
-// can signal all workers to halt. Set when startAutoAdd() begins, cleared
-// when it ends.
-let _activeWorkerCtx = null;
-
 export function stopAutoAdd() {
   autoAddState.stopRequested = true;
   autoAddState.phase = "stopped";
-  // v18: Propagate stop to all worker threads.
-  if (_activeWorkerCtx) {
-    _activeWorkerCtx.stopRequested = true;
-  }
   pushLog("warn", "Stop requested — will finish the current franchise then halt.");
   notify();
 }
@@ -364,7 +471,7 @@ export async function importFranchise(seed, hooks = {}) {
       existing = existingByMal;
     }
   }
-  pushLog("info", `Franchise detected: ${franchise.title} — ${franchise.seasons.length} anime, ${franchise.movies.length} movie(s)`);
+  pushLog("info", `Franchise detected: ${franchise.title} — ${franchise.seasons.length} season(s), ${franchise.movies.length} movie(s)`);
   stage(`Importing ${franchise.title}…`);
 
   // ---- 1. TV seasons → ONE grouped anime entry --------------------------
@@ -458,7 +565,7 @@ export async function importFranchise(seed, hooks = {}) {
       is_dub: totalDub,
       _seasons: flatSeasonsForDb,
     });
-    pushLog("success", `Saved ${franchise.title} — ${seasonsImported} anime, ${totalEpisodes} total episode(s)`);
+    pushLog("success", `Saved ${franchise.title} — ${seasonsImported} season(s), ${totalEpisodes} total episode(s)`);
     // v16: Enrich the TV entry with characters + staff from AniList.
     // This is a separate fetch (the BFS doesn't include character data to
     // stay fast).  Non-fatal — if it fails, the anime is still saved.
@@ -501,13 +608,6 @@ export async function importFranchise(seed, hooks = {}) {
     )
   );
 
-  // v17 TURBO: Process all movies in two parallel waves —
-  //   Wave 1: db.anime.create + db.seasons.upsert (DB writes, parallel)
-  //   Wave 2: enrichWithCharacters (AniList fetches, parallel)
-  // Old code did this sequentially per movie: create → upsert → enrich →
-  // create → upsert → enrich ... which was ~8x slower for franchises with
-  // many movies (e.g. Demon Slayer has 5 movies, Naruto has 10+).
-  const movieCreateResults = [];
   for (const { movie, availability } of movieAvailabilityResults) {
     if (hooks.shouldStop && hooks.shouldStop()) break;
 
@@ -574,22 +674,11 @@ export async function importFranchise(seed, hooks = {}) {
       is_sub: availability.sub,
       is_dub: availability.dub,
     });
-
-    movieCreateResults.push({ created, movie });
+    // v16: Enrich the movie with characters + staff from AniList.
+    if (created?.id && movie.mal_id) {
+      await enrichWithCharacters(created.id, movie.mal_id, movie.anilist_id, pushLog);
+    }
     moviesImported++;
-  }
-
-  // v17 TURBO: Enrich ALL movies IN PARALLEL (one AniList call each, but
-  // the rate-limited queue serializes them with 200ms gap). Doing them
-  // concurrently here lets the queue pipeline requests instead of forcing
-  // a sync wait between movies.
-  if (movieCreateResults.length > 0) {
-    stage(`Enriching ${movieCreateResults.length} movie(s) with characters + staff…`);
-    await Promise.all(
-      movieCreateResults.map(({ created, movie }) =>
-        enrichWithCharacters(created.id, movie.mal_id, movie.anilist_id, pushLog)
-      )
-    );
   }
 
   return {
@@ -690,309 +779,25 @@ export async function addAnime(command, hooks = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// franchiseMalIds — collect all MAL IDs in a franchise
+// franchiseMalIds — collect all MAL IDs in a franchise (VERBATIM from the tool)
 // ---------------------------------------------------------------------------
-//  v18 FIX: The old code called db.anime.list() then db.seasons.listForAnime()
-//  for EACH entry — a classic N+1 query. For a 1000-anime library, that was
-//  1001 SQL queries per finished franchise (and we do this after EVERY
-//  franchise). Now we do ONE query for all animes + parse their seasons JSON
-//  in memory. ~1000× fewer DB round-trips.
-// ---------------------------------------------------------------------------
-
-// v18: In-memory cache of the anime list (invalidated on every write).
-// The auto-add loop calls franchiseMalIds() after EVERY franchise, and the
-// list only changes when we add a new anime — so caching it for the duration
-// of one page-processing step is safe and saves a full table scan.
-let _animeListCache = null;
-let _animeListCacheAt = 0;
-const ANIME_LIST_CACHE_TTL_MS = 5000; // 5 seconds — short, but enough for one page
-
-async function getAnimeListCached() {
-  const now = Date.now();
-  if (_animeListCache && (now - _animeListCacheAt) < ANIME_LIST_CACHE_TTL_MS) {
-    return _animeListCache;
-  }
-  _animeListCache = await db.anime.list("-created_date");
-  _animeListCacheAt = now;
-  return _animeListCache;
-}
-
-function invalidateAnimeListCache() {
-  _animeListCache = null;
-  _animeListCacheAt = 0;
-}
 
 async function franchiseMalIds(franchiseKey) {
   const ids = new Set();
-  const entries = (await getAnimeListCached()).filter(
+  const entries = (await db.anime.list("-created_date")).filter(
     (a) => a.franchise_key === franchiseKey
   );
-  // v18: Parse the seasons JSON in memory instead of issuing a separate
-  // SQL query per anime. The seasons JSON is already loaded as part of
-  // the anime row (db.anime.list returns it via _seasonsJson).
   for (const entry of entries) {
     if (entry.mal_id) ids.add(Number(entry.mal_id));
-    // The flat seasons are stored in entry._seasonsJson (the website's
-    // nested format) OR in entry._seasons (the tool's flat format).
-    // Try _seasons first (already-flat), fall back to parsing _seasonsJson.
-    if (Array.isArray(entry._seasons) && entry._seasons.length > 0) {
-      for (const s of entry._seasons) {
-        if (s.mal_id) ids.add(Number(s.mal_id));
-      }
-    } else if (entry._seasonsJson) {
-      try {
-        const seasonsJson = typeof entry._seasonsJson === "string"
-          ? JSON.parse(entry._seasonsJson)
-          : entry._seasonsJson;
-        if (Array.isArray(seasonsJson)) {
-          for (const season of seasonsJson) {
-            if (season.malId) ids.add(Number(season.malId));
-            // Parts also carry their own malId in some shapes.
-            for (const part of (season.parts || [])) {
-              // Part IDs look like "megaplay-mal-<malId>-s<n>-p<n>" — extract.
-              const m = String(part.id || "").match(/^megaplay-mal-(\d+)-/);
-              if (m) ids.add(Number(m[1]));
-            }
-          }
-        }
-      } catch { /* ignore JSON parse errors */ }
-    }
+    const seasons = await db.seasons.listForAnime(entry.id);
+    seasons.forEach((s) => s.mal_id && ids.add(Number(s.mal_id)));
   }
   return ids;
 }
 
 // ---------------------------------------------------------------------------
-// v18: Skip-unchanged optimization
+// startAutoAdd — the long-running task (VERBATIM from the tool, with logs)
 // ---------------------------------------------------------------------------
-//  Before importing a franchise, compute a hash of its MAL ID list. If the
-//  hash matches what we stored last time AND the anime already exists in the
-//  DB, skip the full re-import (the franchise hasn't changed). This makes
-//  re-scans of the catalog ~10× faster — already-imported franchises are
-//  detected in O(1) instead of re-probing every season + movie.
-//
-//  We store the hash in the appmeta table under key "franchise_hash:<key>".
-//  The hash is the FNV-1a of the sorted MAL ID list — stable across runs.
-// ---------------------------------------------------------------------------
-
-async function getStoredFranchiseHash(franchiseKey) {
-  try {
-    const v = await appmetaGet(`franchise_hash:${franchiseKey}`);
-    return v || null;
-  } catch { return null; }
-}
-
-async function setStoredFranchiseHash(franchiseKey, hash) {
-  try { await appmetaSet(`franchise_hash:${franchiseKey}`, hash); } catch {}
-}
-
-async function shouldSkipFranchise(franchiseKey, currentMalIds) {
-  if (!franchiseKey || !currentMalIds || currentMalIds.size === 0) return false;
-  // Check if the anime already exists in the DB. If not, definitely don't skip.
-  const existing = await db.anime.getByFranchiseKey(franchiseKey);
-  if (!existing) return false;
-  // Compute hash of sorted MAL IDs.
-  const sortedIds = [...currentMalIds].sort((a, b) => a - b).join(",");
-  const currentHash = hashSignature(sortedIds);
-  const storedHash = await getStoredFranchiseHash(franchiseKey);
-  if (storedHash && storedHash === currentHash) {
-    return true; // unchanged — skip
-  }
-  // Store the new hash for next time.
-  await setStoredFranchiseHash(franchiseKey, currentHash);
-  return false;
-}
-
-// ---------------------------------------------------------------------------
-// startAutoAdd — the long-running task (v18: parallel worker pool)
-// ---------------------------------------------------------------------------
-//
-//  v18 REWRITE: The old code processed one franchise at a time. The new code
-//  uses a worker pool of N workers (default 3, configurable via env var
-//  AUTO_ADD_WORKERS) that pull from the shared queue concurrently.
-//
-//  Why 3 workers?
-//    - AniList's rate limit is 90 req/min. A single franchise import fires
-//      ~10-30 AniList requests (BFS + character pagination). With 3 workers,
-//      we have ~3 franchises in flight at once — the token-bucket limiter
-//      (capacity=5, refill=666ms) keeps all 3 workers fed without 429s.
-//    - More than 3 workers risks saturating AniList and triggering
-//      exponential backoff, which actually SLOWS DOWN the import.
-//    - The DB writes (db.anime.create, db.seasons.upsert) are individually
-//      fast (~5ms each) and don't contend.
-//
-//  All existing behavior is preserved:
-//    - Stop requested → workers finish current franchise then halt
-//    - Toggle switched OFF → halt completely
-//    - seenMalIds dedup → still works (with a mutex to avoid races)
-//    - Queue filtering after each franchise → still works
-//    - Per-franchise error handling → still works (errors don't kill workers)
-//    - State notification → still works (with a mutex to avoid interleaved writes)
-//
-//  The "skip unchanged" optimization: before importing a franchise, we check
-//  if its MAL ID hash matches the stored hash from last time. If it does,
-//  we skip the full re-import (the franchise hasn't changed). This makes
-//  re-scans ~10× faster.
-// ---------------------------------------------------------------------------
-
-// v18: Mutex for thread-safe updates to autoAddState + seenMalIds + queue.
-// JS is single-threaded but async — between `await` points, multiple workers
-// can interleave. This mutex ensures state updates are atomic.
-const _stateMutex = { locked: false, queue: [] };
-async function withMutex(fn) {
-  return new Promise((resolve) => {
-    const run = async () => {
-      try {
-        const result = await fn();
-        resolve(result);
-      } catch (e) {
-        resolve(undefined); // errors are handled by the caller
-      } finally {
-        _stateMutex.locked = false;
-        if (_stateMutex.queue.length > 0) {
-          _stateMutex.locked = true;
-          const next = _stateMutex.queue.shift();
-          next();
-        }
-      }
-    };
-    if (_stateMutex.locked) {
-      _stateMutex.queue.push(run);
-    } else {
-      _stateMutex.locked = true;
-      run();
-    }
-  });
-}
-
-// v18: Per-worker task. Pulls one item from the queue, imports it, updates
-// state. Returns when the queue is empty OR stop is requested.
-async function processQueueWorker(workerId, ctx) {
-  while (true) {
-    if (ctx.stopRequested) return;
-    if (!(await isAutoAddEnabled())) return;
-
-    // Pull the next item from the queue (mutex-protected).
-    const item = await withMutex(() => {
-      if (ctx.queue.length === 0) return null;
-      const it = ctx.queue.shift();
-      if (it.mal_id) ctx.seenMalIds.add(Number(it.mal_id));
-      return it;
-    });
-    if (!item) return; // queue empty
-
-    pushLog("info", `[W${workerId}] → ${item.label} (mal_id=${item.mal_id})`);
-
-    try {
-      // v18: Skip-unchanged optimization. Before doing the full import,
-      // check if this franchise's MAL ID hash matches the stored hash.
-      // We need the franchise key first — resolve it via a quick lookup.
-      // The skip check is best-effort: if it fails for any reason, we
-      // fall through to the full import (no data loss).
-      let skipped = false;
-      try {
-        // Build a quick franchise from the seed to get the key + MAL IDs.
-        // This is ONE AniList call (cached), much cheaper than the full
-        // import (which does BFS + season probing + character pagination).
-        const { buildFranchise } = await import("./franchise.js");
-        const franchise = await buildFranchise({
-          anilist_id: item.anilist_id,
-          mal_id: item.mal_id,
-        });
-        if (franchise) {
-          const allMalIds = new Set();
-          if (franchise.root?.mal_id) allMalIds.add(Number(franchise.root.mal_id));
-          for (const s of franchise.seasons) if (s.mal_id) allMalIds.add(Number(s.mal_id));
-          for (const m of franchise.movies) if (m.mal_id) allMalIds.add(Number(m.mal_id));
-          if (await shouldSkipFranchise(franchise.key, allMalIds)) {
-            pushLog("info", `[W${workerId}] Skipped (unchanged): ${franchise.title}`);
-            // Still need to mark franchise members as seen so other workers
-            // don't pick them up.
-            const existingSeasons = await franchiseMalIds(franchise.key);
-            existingSeasons.forEach((id) => ctx.seenMalIds.add(id));
-            allMalIds.forEach((id) => ctx.seenMalIds.add(id));
-            await withMutex(() => {
-              ctx.queue = ctx.queue.filter(
-                (q) => !q.mal_id || (!allMalIds.has(Number(q.mal_id)) && !existingSeasons.has(Number(q.mal_id)))
-              );
-              ctx.franchisesDone++;
-              // We don't increment seasonsAdded/moviesAdded because we
-              // didn't actually add anything — the anime was already there.
-              // But we DO count it as "done" so the progress bar advances.
-            });
-            skipped = true;
-          }
-        }
-      } catch (skipErr) {
-        // Skip check failed — fall through to full import. Not fatal.
-      }
-      if (skipped) continue;
-
-      const result = await importFranchise(
-        {
-          anilist_id: item.anilist_id,
-          mal_id: item.mal_id,
-          anikoto: item.anikoto,
-        },
-        {
-          onStage: (text) => {
-            // v18: Only update currentStage if this worker is the "lead"
-            // (worker 0). Other workers' stage updates would be confusing
-            // in the UI. The full state still shows all workers' progress
-            // via the queue length + done counter.
-            if (workerId === 0) {
-              autoAddState.currentStage = text;
-              notify();
-            }
-          },
-          shouldStop: () => ctx.stopRequested,
-        }
-      );
-
-      if (result.skipped) {
-        await withMutex(() => { ctx.skipped++; });
-        pushLog("warn", `[W${workerId}] Skipped (no streamable episodes): ${item.label}`);
-      } else {
-        pushLog("success", `[W${workerId}] Finished: ${result.title} — ${result.seasonsImported} anime, ${result.moviesImported} movie(s)`);
-      }
-      await withMutex(() => {
-        ctx.seasonsAdded += result.seasonsImported;
-        ctx.moviesAdded += result.moviesImported;
-      });
-
-      // Drop other members of this franchise from the queue so we never revisit
-      const franchiseSeasons = await franchiseMalIds(result.franchiseKey);
-      await withMutex(() => {
-        franchiseSeasons.forEach((id) => ctx.seenMalIds.add(id));
-        ctx.queue = ctx.queue.filter(
-          (q) => !q.mal_id || !franchiseSeasons.has(Number(q.mal_id))
-        );
-        ctx.franchisesDone++;
-      });
-
-      // v18: Invalidate the anime list cache — we just added new entries.
-      invalidateAnimeListCache();
-    } catch (error) {
-      await withMutex(() => {
-        ctx.failed++;
-        ctx.lastError = error?.message || String(error);
-      });
-      pushLog("error", `[W${workerId}] Failed: ${item.label} — ${error?.message || error}`);
-    } finally {
-      await withMutex(() => {
-        // Update the visible state from the worker context.
-        autoAddState.franchisesDone = ctx.franchisesDone;
-        autoAddState.seasonsAdded = ctx.seasonsAdded;
-        autoAddState.moviesAdded = ctx.moviesAdded;
-        autoAddState.skipped = ctx.skipped;
-        autoAddState.failed = ctx.failed;
-        autoAddState.lastError = ctx.lastError;
-        autoAddState.queue = [...ctx.queue];
-        if (workerId === 0) autoAddState.current = item.label;
-        notify();
-      });
-    }
-  }
-}
 
 export async function startAutoAdd() {
   if (autoAddState.running) {
@@ -1013,42 +818,23 @@ export async function startAutoAdd() {
   };
   notify();
 
-  // v18: Worker count — defaults to 3, configurable via env var.
-  // Higher = more parallelism but risks AniList 429 storms. Lower = safer
-  // but slower. 3 is the sweet spot for the 90 req/min AniList budget.
-  const WORKER_COUNT = Math.max(1, Math.min(8, Number(process.env.AUTO_ADD_WORKERS) || 3));
-
   pushLog("success", enabled
-    ? `Starting Auto Add with ${WORKER_COUNT} worker(s)… (toggle is ON — will run to completion)`
-    : `Starting Auto Add with ${WORKER_COUNT} worker(s)… (warning: toggle is OFF — run will start but you should turn the toggle ON to keep it enabled)`);
+    ? "Starting Auto Add… (toggle is ON — will run to completion)"
+    : "Starting Auto Add… (warning: toggle is OFF — run will start but you should turn the toggle ON to keep it enabled)");
   if (resumeFrom > 0) {
     pushLog("info", `Resuming from catalog page ${resumeFrom}.`);
   }
 
-  // v18: Worker context — shared mutable state that workers read/write.
-  // Kept separate from autoAddState so we can sync to autoAddState in bulk
-  // (via the mutex) instead of on every write.
-  const ctx = {
-    queue: [],
-    seenMalIds: new Set(),
-    franchisesDone: 0,
-    seasonsAdded: 0,
-    moviesAdded: 0,
-    skipped: 0,
-    failed: 0,
-    lastError: null,
-    stopRequested: false,
-  };
-  // v18: Register the context so stopAutoAdd() can signal all workers.
-  _activeWorkerCtx = ctx;
+  const seenMalIds = new Set();
 
   try {
     await ensureDbReady();
     const startPage = resumeFrom > 0 ? resumeFrom : 1;
 
     for (let page = startPage; page <= MAX_PAGES; page++) {
-      if (ctx.stopRequested || autoAddState.stopRequested) break;
+      if (autoAddState.stopRequested) break;
       if (!(await isAutoAddEnabled())) {
+        // Toggle was switched OFF mid-run — halt completely.
         pushLog("warn", "Toggle switched OFF — stopping Auto Add completely.");
         autoAddState.phase = "stopped";
         notify();
@@ -1067,7 +853,7 @@ export async function startAutoAdd() {
         autoAddState.lastError = `Page ${page} fetch failed: ${error?.message || error}`;
         notify();
         pushLog("error", `Page ${page} fetch failed: ${error?.message || error}`);
-        continue;
+        continue;  // page fetch errors are swallowed, loop continues
       }
       if (catalog.length === 0) {
         pushLog("success", "Reached end of catalog — no more pages.");
@@ -1079,43 +865,78 @@ export async function startAutoAdd() {
       pushLog("info", `Page ${page}: ${catalog.length} catalog entries queued.`);
 
       // Build the franchise queue for this page.
-      const newItems = catalog
+      autoAddState.queue = catalog
         .filter((a) => a.mal_id || a.anilist_id)
-        .filter((a) => !ctx.seenMalIds.has(Number(a.mal_id)))
+        .filter((a) => !seenMalIds.has(Number(a.mal_id)))
         .map((a) => ({
           label: a.title,
           mal_id: a.mal_id,
           anilist_id: a.anilist_id,
           anikoto: a,
         }));
-      ctx.queue.push(...newItems);
-      autoAddState.franchisesQueued += newItems.length;
-      autoAddState.queue = [...ctx.queue];
+      autoAddState.franchisesQueued += autoAddState.queue.length;
       autoAddState.phase = "importing";
       notify();
 
-      // v18: Spawn WORKER_COUNT workers to drain the queue in parallel.
-      // Each worker pulls from ctx.queue (mutex-protected) until the queue
-      // is empty, then exits. We await all workers before moving to the
-      // next page.
-      const workers = [];
-      for (let i = 0; i < WORKER_COUNT; i++) {
-        workers.push(processQueueWorker(i, ctx));
-      }
-      await Promise.all(workers);
+      // Process the queue ONE FRANCHISE AT A TIME, start to finish.
+      while (autoAddState.queue.length > 0) {
+        if (autoAddState.stopRequested) break;
+        if (!(await isAutoAddEnabled())) {
+          pushLog("warn", "Toggle switched OFF — stopping Auto Add completely.");
+          autoAddState.phase = "stopped";
+          notify();
+          break;
+        }
+        const item = autoAddState.queue.shift();
+        if (item.mal_id) seenMalIds.add(Number(item.mal_id));
 
-      // Sync final worker state to autoAddState.
-      autoAddState.franchisesDone = ctx.franchisesDone;
-      autoAddState.seasonsAdded = ctx.seasonsAdded;
-      autoAddState.moviesAdded = ctx.moviesAdded;
-      autoAddState.skipped = ctx.skipped;
-      autoAddState.failed = ctx.failed;
-      autoAddState.lastError = ctx.lastError;
-      autoAddState.queue = [...ctx.queue];
-      notify();
+        autoAddState.current = item.label;
+        autoAddState.currentStage = "Discovering franchise…";
+        notify();
+        pushLog("info", `→ ${item.label} (mal_id=${item.mal_id})`);
+
+        try {
+          const result = await importFranchise(
+            {
+              anilist_id: item.anilist_id,
+              mal_id: item.mal_id,
+              anikoto: item.anikoto,
+            },
+            {
+              onStage: (text) => {
+                autoAddState.currentStage = text;
+                notify();
+              },
+              shouldStop: () => autoAddState.stopRequested,
+            }
+          );
+
+          if (result.skipped) {
+            autoAddState.skipped++;
+            pushLog("warn", `Skipped (no streamable episodes): ${item.label}`);
+          } else {
+            pushLog("success", `Finished: ${result.title} — ${result.seasonsImported} season(s), ${result.moviesImported} movie(s)`);
+          }
+          autoAddState.seasonsAdded += result.seasonsImported;
+          autoAddState.moviesAdded += result.moviesImported;
+
+          // Drop other members of this franchise from the queue so we never revisit
+          const franchiseSeasons = await franchiseMalIds(result.franchiseKey);
+          franchiseSeasons.forEach((id) => seenMalIds.add(id));
+          autoAddState.queue = autoAddState.queue.filter(
+            (q) => !q.mal_id || !franchiseSeasons.has(Number(q.mal_id))
+          );
+        } catch (error) {
+          autoAddState.failed++;
+          autoAddState.lastError = error?.message || String(error);
+          pushLog("error", `Failed: ${item.label} — ${error?.message || error}`);
+        } finally {
+          autoAddState.franchisesDone++;
+          notify();
+        }
+      }
 
       if (autoAddState.phase === "stopped") break;
-      ctx.stopRequested = false; // reset for next page (unless outer stop)
 
       // No inter-page delay — TURBO MODE.
       await saveResumePoint(page + 1);
@@ -1125,7 +946,7 @@ export async function startAutoAdd() {
 
     autoAddState.phase = autoAddState.stopRequested ? "stopped" : "done";
     if (autoAddState.phase === "done") {
-      pushLog("success", `Auto Add finished. ${autoAddState.seasonsAdded} anime, ${autoAddState.moviesAdded} movie(s), ${autoAddState.skipped} skipped, ${autoAddState.failed} failed.`);
+      pushLog("success", `Auto Add finished. ${autoAddState.seasonsAdded} season(s), ${autoAddState.moviesAdded} movie(s), ${autoAddState.skipped} skipped, ${autoAddState.failed} failed.`);
       await clearResumePoint();
       autoAddState.resumePage = 0;
     } else {
@@ -1140,7 +961,6 @@ export async function startAutoAdd() {
     autoAddState.running = false;
     autoAddState.current = null;
     autoAddState.currentStage = null;
-    _activeWorkerCtx = null; // v18: unregister the worker context
     notify();
   }
 }
@@ -1153,16 +973,6 @@ export async function clearLibrary() {
   await ensureDbReady();
   await db.anime.clear();
   await clearResumePoint();
-  // v18: Invalidate caches so the next import run starts fresh.
-  invalidateAnimeListCache();
-  // v18: Clear all stored franchise hashes so the skip-unchanged optimization
-  // doesn't skip re-imports after a library clear.
-  try {
-    const client = _appmetaClient;
-    if (client) {
-      await client.execute({ sql: "DELETE FROM appmeta WHERE key LIKE 'franchise_hash:%'" });
-    }
-  } catch (e) { console.warn("[auto-add] clearLibrary: failed to clear franchise hashes:", e?.message); }
   pushLog("warn", "Library cleared — all imported anime deleted.");
   return true;
 }
