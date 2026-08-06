@@ -686,11 +686,14 @@ export function useWindowWidth() {
 export function TemplateCreditGrid({ title, items, empty }: { title: string; items: AnimeCredit[]; empty: string }) {
   const width = useWindowWidth();
   const cols = width <= 760 ? 3 : width <= 1100 ? 5 : 7;
-  const limit = cols * 2;
-  const [showAll, setShowAll] = useState(false);
+  // v16: Initial = 2 rows. Each "Show More" click loads 2 more rows.
+  const INITIAL_ROWS = 2;
+  const ROWS_PER_CLICK = 2;
+  const [extraRows, setExtraRows] = useState(0);
+  const visibleCount = cols * (INITIAL_ROWS + extraRows * ROWS_PER_CLICK);
   if (!items.length) return <section className="template-credit-section"><h3>{title}</h3><p className="muted">{empty}</p></section>;
-  const visibleItems = showAll ? items : items.slice(0, limit);
-  const hasMore = !showAll && items.length > limit;
+  const visibleItems = items.slice(0, visibleCount);
+  const hasMore = items.length > visibleCount;
   return (
     <section className="template-credit-section">
       <h3>{title}</h3>
@@ -705,7 +708,7 @@ export function TemplateCreditGrid({ title, items, empty }: { title: string; ite
       </div>
       {hasMore && (
         <div className="home-show-more-wrap">
-          <button className="home-show-more" onClick={() => setShowAll(true)}>Show More</button>
+          <button className="home-show-more" onClick={() => setExtraRows((r) => r + 1)}>Show More</button>
         </div>
       )}
     </section>

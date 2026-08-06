@@ -199,10 +199,10 @@ async function getAniListByMalId(malId) {
         format
         source
         studios(isMain: true) { nodes { name } }
-        staff(page: 1, perPage: 50, sort: RELEVANCE) {
+        staff(page: 1, perPage: 500, sort: RELEVANCE) {
           edges { role node { id name { full native } image { large } description siteUrl } }
         }
-        characters(page: 1, perPage: 50, sort: [ROLE, RELEVANCE, ID]) {
+        characters(page: 1, perPage: 500, sort: [ROLE, RELEVANCE, ID]) {
           edges { role node { id name { full native } image { large } description siteUrl } voiceActors(language: JAPANESE, sort: RELEVANCE) { name { full } image { large } } }
         }
         relations {
@@ -261,10 +261,10 @@ async function getAniListById(anilistId) {
         format
         source
         studios(isMain: true) { nodes { name } }
-        staff(page: 1, perPage: 50, sort: RELEVANCE) {
+        staff(page: 1, perPage: 500, sort: RELEVANCE) {
           edges { role node { id name { full native } image { large } description siteUrl } }
         }
-        characters(page: 1, perPage: 50, sort: [ROLE, RELEVANCE, ID]) {
+        characters(page: 1, perPage: 500, sort: [ROLE, RELEVANCE, ID]) {
           edges { role node { id name { full native } image { large } description siteUrl } voiceActors(language: JAPANESE, sort: RELEVANCE) { name { full } image { large } } }
         }
         relations {

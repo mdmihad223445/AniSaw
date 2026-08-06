@@ -36,9 +36,36 @@ import {
 } from "./auto-add-scraper.js";
 import { fetchRecentAnime } from "./auto-add-anikoto.js";
 import { buildMegaPlayUrl } from "./megaplay.js";
+// v16: Import the full-detail scraper (with characters/staff) for enrichment.
+import { getAniListByMalId as getFullAniListByMalId } from "./scraper.js";
 
 // Re-export so callers can import from one place (matches the tool).
 export { parseCommand, buildMegaPlayUrl, franchiseTitle };
+
+// ---------------------------------------------------------------------------
+// v16: Character enrichment — fetches full AniList metadata (characters +
+// staff) for an anime and updates the DB record.  Called AFTER the anime is
+// created so the BFS stays fast (no character data in the graph walk), but
+// the final DB record gets all characters/staff.
+// ---------------------------------------------------------------------------
+async function enrichWithCharacters(animeId, malId, anilistId, pushLog) {
+  if (!animeId || (!malId && !anilistId)) return;
+  try {
+    const fullMeta = malId
+      ? await getFullAniListByMalId(Number(malId))
+      : null;
+    if (!fullMeta) return;
+    const characters = fullMeta.characters?.length ? fullMeta.characters : [];
+    const staff = fullMeta.staff?.length ? fullMeta.staff : [];
+    if (characters.length === 0 && staff.length === 0) return;
+    // Update the DB record with characters + staff.
+    await db.anime.update(animeId, { characters, staff });
+    pushLog("success", `Enriched ${fullMeta.title || animeId} with ${characters.length} character(s), ${staff.length} staff`);
+  } catch (err) {
+    // Non-fatal — enrichment is best-effort. The anime is already saved.
+    pushLog("warn", `Character enrichment failed for mal_id=${malId}: ${err?.message || err}`);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Constants (VERBATIM from the tool)
@@ -313,7 +340,18 @@ export async function importFranchise(seed, hooks = {}) {
     throw new Error("Could not resolve this anime on AniList");
   }
 
-  const existing = await db.anime.getByFranchiseKey(franchise.key);
+  let existing = await db.anime.getByFranchiseKey(franchise.key);
+  // v16 FIX: Also check by mal_id — if the anime exists with a DIFFERENT
+  // franchise_key (e.g. from a previous run where the franchise key was
+  // resolved differently), use the existing record instead of trying to
+  // create a new one (which would fail with SQLITE_CONSTRAINT_PRIMARYKEY).
+  if (!existing && franchise.root?.mal_id) {
+    const existingByMal = await db.anime.getByMalId(franchise.root.mal_id);
+    if (existingByMal) {
+      pushLog("info", `Found existing entry by mal_id=${franchise.root.mal_id} (franchise_key mismatch — updating)`);
+      existing = existingByMal;
+    }
+  }
   pushLog("info", `Franchise detected: ${franchise.title} — ${franchise.seasons.length} season(s), ${franchise.movies.length} movie(s)`);
   stage(`Importing ${franchise.title}…`);
 
@@ -409,6 +447,12 @@ export async function importFranchise(seed, hooks = {}) {
       _seasons: flatSeasonsForDb,
     });
     pushLog("success", `Saved ${franchise.title} — ${seasonsImported} season(s), ${totalEpisodes} total episode(s)`);
+    // v16: Enrich the TV entry with characters + staff from AniList.
+    // This is a separate fetch (the BFS doesn't include character data to
+    // stay fast).  Non-fatal — if it fails, the anime is still saved.
+    if (entry?.id && franchise.root?.mal_id) {
+      await enrichWithCharacters(entry.id, franchise.root.mal_id, franchise.root.anilist_id, pushLog);
+    }
   }
 
   // ---- 2. Movies → separate anime entries -------------------------------
@@ -511,6 +555,10 @@ export async function importFranchise(seed, hooks = {}) {
       is_sub: availability.sub,
       is_dub: availability.dub,
     });
+    // v16: Enrich the movie with characters + staff from AniList.
+    if (created?.id && movie.mal_id) {
+      await enrichWithCharacters(created.id, movie.mal_id, movie.anilist_id, pushLog);
+    }
     moviesImported++;
   }
 

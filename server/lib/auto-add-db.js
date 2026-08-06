@@ -294,13 +294,36 @@ export const db = {
       const genre = genresArr[0] || "";
       const yearInt = data.year ? parseInt(String(data.year), 10) || null : null;
 
+      // v16 FIX: Use UPSERT (INSERT ... ON CONFLICT(id) DO UPDATE) instead
+      // of plain INSERT.  This fixes the SQLITE_CONSTRAINT_PRIMARYKEY error
+      // that occurred when the same anime ID was created twice (e.g. the
+      // franchise key changed between runs, or the anime was imported via
+      // a different path).  If the ID already exists, we UPDATE it with
+      // the new data instead of failing.
+      const charactersJson = Array.isArray(data.characters) ? JSON.stringify(data.characters) : "[]";
+      const staffJson = Array.isArray(data.staff) ? JSON.stringify(data.staff) : "[]";
+
       await client.execute({
         sql: `INSERT INTO animes
           (id, anilist_id, mal_id, format, season, season_year, parent_series_id,
            title, year, studio, genre, genres, tags, rating, status,
            poster, banner, synopsis, staff, characters, seasons, franchise_key,
            created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            anilist_id=excluded.anilist_id, mal_id=excluded.mal_id,
+            format=excluded.format, season_year=excluded.season_year,
+            parent_series_id=excluded.parent_series_id,
+            title=excluded.title, year=excluded.year, studio=excluded.studio,
+            genre=excluded.genre, genres=excluded.genres,
+            rating=excluded.rating, status=excluded.status,
+            poster=CASE WHEN excluded.poster != '' THEN excluded.poster ELSE animes.poster END,
+            banner=CASE WHEN excluded.banner != '' THEN excluded.banner ELSE animes.banner END,
+            synopsis=CASE WHEN excluded.synopsis != '' THEN excluded.synopsis ELSE animes.synopsis END,
+            staff=CASE WHEN excluded.staff != '[]' THEN excluded.staff ELSE animes.staff END,
+            characters=CASE WHEN excluded.characters != '[]' THEN excluded.characters ELSE animes.characters END,
+            seasons=excluded.seasons, franchise_key=excluded.franchise_key,
+            updated_at=excluded.updated_at`,
         args: [
           id,
           data.anilist_id != null ? String(data.anilist_id) : null,
@@ -320,8 +343,8 @@ export const db = {
           data.poster || "",
           data.banner || data.poster || "",
           data.description || "",
-          "[]",
-          "[]",
+          staffJson,
+          charactersJson,
           seasonsJson,
           String(data.franchise_key ?? ""),
           now,
@@ -350,29 +373,47 @@ export const db = {
       const genre = genresArr[0] || merged._genre || "";
       const yearInt = merged.year ? parseInt(String(merged.year), 10) || null : existing._season_year;
 
+      // v16: Support updating characters + staff columns (for enrichment).
+      const charactersJson = Array.isArray(data.characters)
+        ? JSON.stringify(data.characters)
+        : undefined;
+      const staffJson = Array.isArray(data.staff)
+        ? JSON.stringify(data.staff)
+        : undefined;
+
+      // Build dynamic SET clause — only update characters/staff if provided.
+      let setClause = `title = ?, year = ?, studio = ?, genre = ?, genres = ?,
+        rating = ?, status = ?, poster = ?, banner = ?, synopsis = ?,
+        seasons = ?, franchise_key = ?, parent_series_id = ?, updated_at = ?`;
+      const args = [
+        merged.title || existing.title,
+        yearInt,
+        studio,
+        genre,
+        JSON.stringify(genresArr),
+        Number(merged.score) || 0,
+        merged.status || existing.status,
+        merged.poster || existing.poster,
+        merged.banner || existing.banner,
+        merged.description || existing.description || "",
+        seasonsJson,
+        String(merged.franchise_key ?? existing.franchise_key ?? ""),
+        merged.parent_series_id || existing._parent_series_id || "",
+        nowIso(),
+      ];
+      if (charactersJson !== undefined) {
+        setClause += ", characters = ?";
+        args.push(charactersJson);
+      }
+      if (staffJson !== undefined) {
+        setClause += ", staff = ?";
+        args.push(staffJson);
+      }
+      args.push(id);
+
       await client.execute({
-        sql: `UPDATE animes SET
-          title = ?, year = ?, studio = ?, genre = ?, genres = ?,
-          rating = ?, status = ?, poster = ?, banner = ?, synopsis = ?,
-          seasons = ?, franchise_key = ?, parent_series_id = ?, updated_at = ?
-          WHERE id = ?`,
-        args: [
-          merged.title || existing.title,
-          yearInt,
-          studio,
-          genre,
-          JSON.stringify(genresArr),
-          Number(merged.score) || 0,
-          merged.status || existing.status,
-          merged.poster || existing.poster,
-          merged.banner || existing.banner,
-          merged.description || existing.description || "",
-          seasonsJson,
-          String(merged.franchise_key ?? existing.franchise_key ?? ""),
-          merged.parent_series_id || existing._parent_series_id || "",
-          nowIso(),
-          id,
-        ],
+        sql: `UPDATE animes SET ${setClause} WHERE id = ?`,
+        args,
       });
 
       return this.get(id);

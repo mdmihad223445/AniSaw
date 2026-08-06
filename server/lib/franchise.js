@@ -246,16 +246,32 @@ function assignSeasonAndPartNumbers(nodes) {
   const out = [];
   let currentSeason = 0;
   let currentPart = 0;
+  let prevSeasonYear = null;
 
   for (const node of nodes) {
     const title = node.title_english || node.title || "";
     const info = analyzeSeasonTitle(title);
+    const nodeSeasonYear = node.seasonYear || node.year || null;
+    // v16 FIX: If two consecutive TV entries aired in the SAME year and
+    // neither has an explicit "Season N" in its title, treat the second as
+    // a Part of the current season (not a new season).  This fixes the
+    // Demon Slayer issue: Mugen Train Arc (Fall 2021) + Entertainment
+    // District Arc (started Dec 2021) both have seasonYear=2021, so they
+    // become Season 2 Part 1 + Part 2 instead of Season 2 + Season 3.
+    const sameYearContinuation =
+      currentSeason > 0 &&
+      info.explicitSeason === null &&
+      !info.isSplitCour &&
+      nodeSeasonYear !== null &&
+      prevSeasonYear !== null &&
+      String(nodeSeasonYear) === String(prevSeasonYear);
 
     const isContinuation =
       currentSeason > 0 &&
       (info.isSplitCour ||
         (info.explicitSeason !== null &&
-          info.explicitSeason === currentSeason));
+          info.explicitSeason === currentSeason) ||
+        sameYearContinuation);
 
     if (isContinuation) {
       currentPart++;
@@ -268,6 +284,8 @@ function assignSeasonAndPartNumbers(nodes) {
       }
       currentPart = 1;
     }
+
+    prevSeasonYear = nodeSeasonYear;
 
     out.push({
       ...stripRelations(node),

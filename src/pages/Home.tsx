@@ -22,10 +22,12 @@ export function Home({ animes, collections, settings, go, addUserList, isInitial
   }, [heroImage, slides.length, animes]);
   // Sort by rating so "Most Popular" actually shows popular first.
   const popularSorted = useMemo(() => [...animes].sort((a, b) => b.rating - a.rating), [animes]);
-  // 3 rows on desktop (6 cols × 3 rows = 18 cards) — then Show More.
-  const POPULAR_INITIAL = 18;
-  const [popularExpanded, setPopularExpanded] = useState(false);
-  const popularVisible = popularExpanded ? popularSorted : popularSorted.slice(0, POPULAR_INITIAL);
+  // v16: Progressive Show More — first click loads 2 rows, each subsequent
+  // click loads 2 more rows.  On desktop with 6 columns, 2 rows = 12 cards.
+  const POPULAR_INITIAL = 18; // 3 rows initially
+  const POPULAR_INCREMENT = 12; // 2 rows per click (6 cols × 2 rows)
+  const [popularRows, setPopularRows] = useState(0); // extra rows loaded
+  const popularVisible = popularSorted.slice(0, POPULAR_INITIAL + popularRows * POPULAR_INCREMENT);
   // v16 FIX: While the initial server fetch is in progress AND we have no
   // cached anime, show a minimal loading indicator instead of the misleading
   // "No anime added yet" message. The empty state only shows AFTER the server
@@ -61,9 +63,14 @@ export function Home({ animes, collections, settings, go, addUserList, isInitial
       <section className="home-section">
         <h2 className="section-label">Most Popular</h2>
         <div className="anime-grid">{popularVisible.map((a) => <AnimeCard key={a.id} anime={a} go={go} />)}</div>
-        {popularSorted.length > POPULAR_INITIAL && (
+        {popularSorted.length > popularVisible.length && (
             <div className="home-show-more-wrap">
-              <button className="home-show-more" onClick={() => popularExpanded ? go("catalog") : setPopularExpanded(true)}>{popularExpanded ? "View All in Catalog" : "Show More"}</button>
+              <button className="home-show-more" onClick={() => setPopularRows((r) => r + 1)}>Show More</button>
+            </div>
+        )}
+        {popularSorted.length > POPULAR_INITIAL && popularVisible.length >= popularSorted.length && (
+            <div className="home-show-more-wrap">
+              <button className="home-show-more" onClick={() => go("catalog")}>View All in Catalog</button>
             </div>
         )}
       </section>
