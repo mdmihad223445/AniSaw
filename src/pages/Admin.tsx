@@ -51,11 +51,33 @@ export function Admin({ data, commit, setData, currentUser, allowed, setMessage,
     openAdminTab("anime");
     setMessage("Saved changes successfully.");
   };
-  const delAnime = (id = draft.id) => {
+  const delAnime = async (id = draft.id) => {
     const deleted = data.animes.find((a) => a.id === id);
+    if (!deleted) return;
+    // v16: Use the explicit /api/anime/delete endpoint instead of relying
+    // on the full-sync delete in writeToTables (which was removed to
+    // protect background-imported anime from stale frontend commits).
+    try {
+      const r = await fetch("/api/anime/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ animeId: id }),
+      });
+      const json = await r.json();
+      if (!json.ok) {
+        setMessage(json.error || "Failed to delete anime.");
+        return;
+      }
+    } catch (err: any) {
+      setMessage(err?.message || "Failed to delete anime.");
+      return;
+    }
+    // Record the deletion in the audit log via commit (this only writes
+    // the audit_logs table — anime are already deleted on the server).
     const next = data.animes.filter((a) => a.id !== id);
-    commit(withAudit({ ...data, animes: next }, currentUser, "anime:delete", deleted?.title ?? id, `Deleted anime ${deleted?.title ?? id}`));
+    commit(withAudit({ ...data, animes: next }, currentUser, "anime:delete", deleted.title ?? id, `Deleted anime ${deleted.title ?? id}`));
     setSelectedId(next[0]?.id ?? "");
+    setMessage("Anime deleted.");
   };
   const makeNewAnime = () => {
     const next = blankAnime();
@@ -1010,10 +1032,19 @@ export function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: Ap
   };
   const hasEveryGenre = (anime: Anime, genres: string[]) => genres.every((genre) => (anime.genres ?? []).some((item) => item.toLowerCase() === genre.toLowerCase()));
   const describeGenres = (genres: string[]) => genres.length ? genres.join(" + ") : "all";
-  const removeAnimeByFilter = (count: number | "all", genres: string[]) => {
+  const removeAnimeByFilter = async (count: number | "all", genres: string[]) => {
     const matches = data.animes.filter((anime) => !genres.length || hasEveryGenre(anime, genres));
     const removeSet = new Set((count === "all" ? matches : matches.slice(0, count)).map((anime) => anime.id));
     const nextAnimes = data.animes.filter((anime) => !removeSet.has(anime.id));
+    // v16: Use explicit bulk delete endpoint (server no longer auto-deletes
+    // anime via the full sync).
+    try {
+      await fetch("/api/anime/delete-bulk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ animeIds: Array.from(removeSet) }),
+      });
+    } catch {}
     commit(withAudit({ ...data, animes: nextAnimes }, currentUser, "ai:command", "Ani Ai", `Removed ${removeSet.size} ${describeGenres(genres)} anime`));
     setMessage("Done Anime removed");
     return `Done Anime removed. Removed ${removeSet.size} ${describeGenres(genres)} anime. Remaining anime: ${nextAnimes.length}.`;
@@ -1183,6 +1214,10 @@ export function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: Ap
       return removeAnimeByFilter(Number(removeCountMatch[1]), genres);
     }
     if (/(?:delete|remove) all anime|(?:delete|remove) all animes/i.test(command)) {
+      // v16: Use explicit delete-all endpoint (server no longer auto-deletes).
+      try {
+        await fetch("/api/anime/delete-all", { method: "POST", headers: { "Content-Type": "application/json" } });
+      } catch {}
       const next = withAudit({ ...data, animes: [] }, currentUser, "ai:command", "Ani Ai", "Deleted all anime by founder command");
       commit(next);
       return "Done. All anime records were deleted.";

@@ -361,6 +361,34 @@ export default function App() {
     }
   }
 
+  // v16 FIX: Global auto-refresh while the Auto Add Anime background importer
+  // is running.  Even if the user is NOT on the Auto Add admin page (e.g.
+  // they're on Home, Catalog, or the Anime List), this polls /api/auto-add/status
+  // every 5 seconds and refreshes the full AppData if the importer is running.
+  // This means newly imported anime appear on Home/Catalog/Admin INSTANTLY
+  // without the user needing to refresh the page.
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const r = await fetch("/api/auto-add/status", { cache: "no-store" });
+        if (!r.ok) return;
+        const json = await r.json() as { ok: boolean; state?: { running?: boolean } };
+        if (cancelled) return;
+        if (json.ok && json.state?.running) {
+          // Importer is running — refresh data so new anime appear
+          await refreshData();
+        }
+      } catch {
+        // Server unreachable — non-fatal, will retry next interval
+      }
+    };
+    // Poll every 5 seconds. This is lightweight (a single SELECT COUNT(*)
+    // on the server side + a /api/data fetch only when the importer is running).
+    const interval = setInterval(poll, 5000);
+    return () => { cancelled = true; clearInterval(interval); };
+  }, []);
+
   function go(next: Page, id = "") {
     setPage(next);
     if (id) {

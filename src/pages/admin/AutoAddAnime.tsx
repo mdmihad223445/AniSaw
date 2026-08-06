@@ -173,6 +173,43 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
   }, [logs, autoScroll]);
 
   // -------------------------------------------------------------------------
+  // v16 FIX: Poll the server every 3 seconds while the importer is running.
+  // This ensures anime appear on the home/catalog/admin pages INSTANTLY as
+  // they're added to data.db — no manual page refresh needed. The previous
+  // approach only refreshed when a whole franchise finished (which can take
+  // minutes), so the user had to refresh manually to see new anime.
+  // -------------------------------------------------------------------------
+  const running = Boolean(state?.running);
+  useEffect(() => {
+    if (!refreshData || !running) return;
+    const interval = setInterval(() => {
+      refreshData().catch(() => {});
+    }, 3000);
+    return () => clearInterval(interval);
+  }, [running, refreshData]);
+
+  // -------------------------------------------------------------------------
+  // v16 FIX: Also refresh immediately whenever a "Saved" or "Importing" log
+  // entry arrives — these indicate an anime was just written to data.db.
+  // This gives near-instant feedback (no need to wait for the 3-second poll).
+  // -------------------------------------------------------------------------
+  const lastLogTsRef = useRef<number>(0);
+  useEffect(() => {
+    if (!refreshData || !running) return;
+    if (logs.length === 0) return;
+    const lastLog = logs[logs.length - 1];
+    if (!lastLog || lastLog.ts <= lastLogTsRef.current) return;
+    lastLogTsRef.current = lastLog.ts;
+    // Only refresh on log entries that indicate anime were saved to the DB
+    const msg = (lastLog.msg || "").toLowerCase();
+    const indicatesSave = msg.includes("saved") || msg.includes("importing season")
+      || msg.includes("importing movie") || msg.includes("finished:");
+    if (indicatesSave) {
+      refreshData().catch(() => {});
+    }
+  }, [logs, running, refreshData]);
+
+  // -------------------------------------------------------------------------
   // v15 FIX: When the background importer finishes a franchise (franchisesDone
   // increases) or the phase transitions to "done"/"stopped", refetch the
   // full AppData from the server so new anime appear in the frontend state
@@ -288,8 +325,7 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
   // -------------------------------------------------------------------------
   // Derived display values
   // -------------------------------------------------------------------------
-
-  const running = Boolean(state?.running);
+  // Note: `running` is already declared above (used by the polling effect).
   const phase = state?.phase ?? "idle";
   const current = state?.current ?? null;
   const currentStage = state?.currentStage ?? null;

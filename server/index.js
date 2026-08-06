@@ -609,7 +609,20 @@ async function writeToTables(client, data) {
   const inApiIds    = new Set(apiKeys.map(k => String(k.id ?? "")));
   const inUnlockIds = new Set(unlocks.map(u => String(u.id ?? "")));
 
-  const delAnimes  = exAnimes.rows.filter(r => !inAnimeIds.has(String(r.id))).map(r => String(r.id));
+  // v16 CRITICAL FIX: Do NOT auto-delete anime that are missing from the
+  // incoming list.  The Auto Add Anime background importer adds anime
+  // directly to data.db WITHOUT going through the frontend.  If the
+  // frontend's state is stale (doesn't include the newly imported anime)
+  // and the user triggers a commit() (e.g. editing settings, adding news),
+  // the old code would DELETE every anime in the DB that wasn't in the
+  // frontend's stale list — wiping out the background importer's work.
+  //
+  // Anime deletion is now handled exclusively by the explicit
+  // POST /api/anime/delete endpoint (called by the admin's "Delete Anime"
+  // button).  The full-sync delete behaviour is kept for users, collections,
+  // news, api_keys, and unlocks because those are only ever modified
+  // through the frontend.
+  const delAnimes  = [];  // <-- NO LONGER auto-deleted
   const delUsers   = exUsers.rows.filter(r => !inUserIds.has(String(r.id))).map(r => String(r.id));
   const delColl    = exColl.rows.filter(r => !inCollIds.has(String(r.id))).map(r => String(r.id));
   const delNews    = exNews.rows.filter(r => !inNewsIds.has(String(r.id))).map(r => String(r.id));
@@ -618,7 +631,7 @@ async function writeToTables(client, data) {
 
   const batch = [];
 
-  // --- Animes: delete missing + upsert all ---
+  // --- Animes: UPSERT only (no auto-delete — see comment above) ---
   for (const id of delAnimes) batch.push({ sql: "DELETE FROM animes WHERE id = ?", args: [id] });
   for (const a of animes) {
     batch.push({
@@ -1284,6 +1297,87 @@ const server = http.createServer(async (req, res) => {
     } catch (error) {
       res.writeHead(400, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: false, error: error?.message || "data.db save failed" }));
+    }
+    return;
+  }
+
+  // ---------- Explicit anime deletion (v16) ----------
+  // POST /api/anime/delete  { animeId: "..." }
+  //
+  // Since writeToTables no longer auto-deletes anime (to protect
+  // background-imported anime from stale frontend commits), the admin's
+  // "Delete Anime" button calls this explicit endpoint to remove a
+  // single anime by ID. Also deletes its rows from anime_seasons.
+  if (req.url === "/api/anime/delete" && req.method === "POST") {
+    try {
+      const body = await readJson(req);
+      const animeId = String(body.animeId || "");
+      if (!animeId) throw new Error("animeId is required.");
+      const client = getDbClient();
+      await client.batch([
+        { sql: "DELETE FROM anime_seasons WHERE anime_id = ?", args: [animeId] },
+        { sql: "DELETE FROM animes WHERE id = ?", args: [animeId] },
+      ], "write");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, deletedId: animeId }));
+    } catch (error) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: error?.message || "Failed to delete anime." }));
+    }
+    return;
+  }
+
+  // ---------- Bulk anime deletion (v16) ----------
+  // POST /api/anime/delete-bulk  { animeIds: ["id1", "id2", ...] }
+  //
+  // Used by Ani Ai's "remove N anime by genre" and similar batch
+  // operations. Deletes each anime + its anime_seasons rows.
+  if (req.url === "/api/anime/delete-bulk" && req.method === "POST") {
+    try {
+      const body = await readJson(req);
+      const animeIds = Array.isArray(body.animeIds) ? body.animeIds.map(String).filter(Boolean) : [];
+      if (animeIds.length === 0) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, deletedCount: 0 }));
+        return;
+      }
+      const client = getDbClient();
+      const batch = [];
+      for (const id of animeIds) {
+        batch.push({ sql: "DELETE FROM anime_seasons WHERE anime_id = ?", args: [id] });
+        batch.push({ sql: "DELETE FROM animes WHERE id = ?", args: [id] });
+      }
+      // Execute in chunks of 80
+      const CHUNK = 80;
+      for (let i = 0; i < batch.length; i += CHUNK) {
+        await client.batch(batch.slice(i, i + CHUNK), "write");
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, deletedCount: animeIds.length }));
+    } catch (error) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: error?.message || "Failed to delete anime." }));
+    }
+    return;
+  }
+
+  // ---------- Delete ALL anime (v16) ----------
+  // POST /api/anime/delete-all
+  //
+  // Used by Ani Ai's "delete all anime" founder command. Wipes the
+  // entire animes + anime_seasons tables.
+  if (req.url === "/api/anime/delete-all" && req.method === "POST") {
+    try {
+      const client = getDbClient();
+      await client.batch([
+        { sql: "DELETE FROM anime_seasons", args: [] },
+        { sql: "DELETE FROM animes", args: [] },
+      ], "write");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    } catch (error) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: error?.message || "Failed to delete all anime." }));
     }
     return;
   }
