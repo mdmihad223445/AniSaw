@@ -246,32 +246,47 @@ function assignSeasonAndPartNumbers(nodes) {
   const out = [];
   let currentSeason = 0;
   let currentPart = 0;
-  let prevSeasonYear = null;
+  let prevStartDate = null; // YYYYMMDD number
 
   for (const node of nodes) {
     const title = node.title_english || node.title || "";
     const info = analyzeSeasonTitle(title);
-    const nodeSeasonYear = node.seasonYear || node.year || null;
-    // v16 FIX: If two consecutive TV entries aired in the SAME year and
-    // neither has an explicit "Season N" in its title, treat the second as
-    // a Part of the current season (not a new season).  This fixes the
-    // Demon Slayer issue: Mugen Train Arc (Fall 2021) + Entertainment
-    // District Arc (started Dec 2021) both have seasonYear=2021, so they
-    // become Season 2 Part 1 + Part 2 instead of Season 2 + Season 3.
-    const sameYearContinuation =
+    // v16 FIX: Use start_date (YYYYMMDD) for tight-continuation detection.
+    // Two TV entries are "parts of the same season" if they aired within
+    // 6 months of each other AND neither has an explicit "Season N" title.
+    // This fixes Demon Slayer: Mugen Train Arc (2021-10) + Entertainment
+    // District Arc (2021-12) → Season 2 Part 1 + Part 2 (even though
+    // seasonYear differs: 2021 vs 2022).
+    const nodeStartDate = node.start_date || 0;
+
+    // 6 months ≈ 183 days ≈ 1_8_3_0_0_0_0 in YYYYMMDD-ish math.
+    // We compare the difference in "months" by converting to a month number.
+    const toMonths = (d) => {
+      if (!d) return null;
+      const y = Math.floor(d / 10000);
+      const m = Math.floor((d % 10000) / 100);
+      return y * 12 + m;
+    };
+    const prevMonths = toMonths(prevStartDate);
+    const nodeMonths = toMonths(nodeStartDate || 0);
+    const monthDiff = (prevMonths != null && nodeMonths != null)
+      ? (nodeMonths - prevMonths)
+      : null;
+    // Within 6 months AND same or adjacent year → treat as Part.
+    const tightContinuation =
       currentSeason > 0 &&
       info.explicitSeason === null &&
       !info.isSplitCour &&
-      nodeSeasonYear !== null &&
-      prevSeasonYear !== null &&
-      String(nodeSeasonYear) === String(prevSeasonYear);
+      monthDiff !== null &&
+      monthDiff >= 1 &&
+      monthDiff <= 6;
 
     const isContinuation =
       currentSeason > 0 &&
       (info.isSplitCour ||
         (info.explicitSeason !== null &&
           info.explicitSeason === currentSeason) ||
-        sameYearContinuation);
+        tightContinuation);
 
     if (isContinuation) {
       currentPart++;
@@ -285,7 +300,7 @@ function assignSeasonAndPartNumbers(nodes) {
       currentPart = 1;
     }
 
-    prevSeasonYear = nodeSeasonYear;
+    prevStartDate = nodeStartDate || prevStartDate;
 
     out.push({
       ...stripRelations(node),

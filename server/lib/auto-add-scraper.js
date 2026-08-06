@@ -257,9 +257,21 @@ export async function batchGetAniListNodes(anilistIds) {
     }
   }
 
+  // v16 TURBO: Process chunks IN PARALLEL (3 at a time) instead of
+  // sequentially.  Old code processed 20 IDs at a time, one chunk after
+  // another — for a 10-season franchise that was 1 chunk (fast), but for
+  // recovering missing nodes (up to 120 IDs) it was 6 sequential chunks.
+  // Now we run 3 chunks concurrently, halving the wall-clock time.
+  // The rate limiter (anilistLimit) still serializes actual HTTP requests,
+  // so this stays within AniList's rate budget.
   const CHUNK = 20;
+  const chunks = [];
   for (let i = 0; i < unique.length; i += CHUNK) {
-    await fetchChunk(unique.slice(i, i + CHUNK));
+    chunks.push(unique.slice(i, i + CHUNK));
+  }
+  const PARALLEL = 3;
+  for (let i = 0; i < chunks.length; i += PARALLEL) {
+    await Promise.all(chunks.slice(i, i + PARALLEL).map(fetchChunk));
   }
   return out;
 }

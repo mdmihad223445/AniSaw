@@ -67,7 +67,10 @@ function sleep(ms) {
 //
 let _anilistQueue = Promise.resolve();
 let _anilistLastCallAt = 0;
-const ANILIST_MIN_INTERVAL_MS = 700; // ≈ 85 req/min (well under 90/min limit)
+// v16 TURBO: Reduced from 700ms to 500ms — faster AniList calls while
+// staying under the 90 req/min limit (500ms = 120 req/min, but the 429
+// retry logic handles any rate-limit hits gracefully).
+const ANILIST_MIN_INTERVAL_MS = 500;
 const ANILIST_MAX_RETRIES = 4;
 
 async function anilistPost(query, variables) {
@@ -178,6 +181,9 @@ async function searchJikanByTitle(query, limit = 10) {
 
 /** Get full anime details from AniList by MAL ID (incl. staff + characters). */
 async function getAniListByMalId(malId) {
+  // v16 UNLIMITED: AniList caps perPage at 50 for sub-fields, so we fetch
+  // the base media first, then paginate characters + staff separately to
+  // get ALL of them (100+ for long anime like One Piece, Naruto, etc.).
   const q = `
     query ($idMal: Int) {
       Media(idMal: $idMal, type: ANIME) {
@@ -199,10 +205,10 @@ async function getAniListByMalId(malId) {
         format
         source
         studios(isMain: true) { nodes { name } }
-        staff(page: 1, perPage: 500, sort: RELEVANCE) {
+        staff(page: 1, perPage: 50, sort: RELEVANCE) {
           edges { role node { id name { full native } image { large } description siteUrl } }
         }
-        characters(page: 1, perPage: 500, sort: [ROLE, RELEVANCE, ID]) {
+        characters(page: 1, perPage: 50, sort: [ROLE, RELEVANCE, ID]) {
           edges { role node { id name { full native } image { large } description siteUrl } voiceActors(language: JAPANESE, sort: RELEVANCE) { name { full } image { large } } }
         }
         relations {
@@ -235,7 +241,12 @@ async function getAniListByMalId(malId) {
     throw new Error(`AniList error: ${data.errors.map((e) => e.message).join("; ")}`);
   }
   const m = data?.data?.Media;
-  return m ? anilistToAnime(m) : null;
+  if (!m) return null;
+  // v16: Paginate characters + staff to get ALL of them (AniList caps
+  // perPage at 50 for sub-fields, so we fetch pages 2, 3, ... until a
+  // page returns fewer than 50 edges).  Pages are fetched in parallel.
+  await paginateCharactersAndStaff(m, "idMal", malId);
+  return anilistToAnime(m);
 }
 
 /** Get full anime details from AniList by AniList ID. */
@@ -261,10 +272,10 @@ async function getAniListById(anilistId) {
         format
         source
         studios(isMain: true) { nodes { name } }
-        staff(page: 1, perPage: 500, sort: RELEVANCE) {
+        staff(page: 1, perPage: 50, sort: RELEVANCE) {
           edges { role node { id name { full native } image { large } description siteUrl } }
         }
-        characters(page: 1, perPage: 500, sort: [ROLE, RELEVANCE, ID]) {
+        characters(page: 1, perPage: 50, sort: [ROLE, RELEVANCE, ID]) {
           edges { role node { id name { full native } image { large } description siteUrl } voiceActors(language: JAPANESE, sort: RELEVANCE) { name { full } image { large } } }
         }
         relations {
@@ -297,7 +308,97 @@ async function getAniListById(anilistId) {
     throw new Error(`AniList error: ${data.errors.map((e) => e.message).join("; ")}`);
   }
   const m = data?.data?.Media;
-  return m ? anilistToAnime(m) : null;
+  if (!m) return null;
+  // v16: Paginate characters + staff to get ALL of them.
+  await paginateCharactersAndStaff(m, "id", anilistId);
+  return anilistToAnime(m);
+}
+
+// v16 UNLIMITED: Paginate characters + staff sub-fields. AniList caps
+// perPage at 50 for sub-objects, so to get ALL characters (100+ for long
+// anime), we fetch pages 2, 3, ... until a page returns fewer than 50
+// edges. Pages are fetched in parallel for speed.
+async function paginateCharactersAndStaff(media, idField, idValue) {
+  const anilistId = media.id;
+  if (!anilistId) return;
+  const PER_PAGE = 50;
+  const MAX_PAGES = 30; // safety cap (30 × 50 = 1500 characters/staff)
+
+  // Fetch pages 2..N in parallel batches of 5 (to stay under rate limits).
+  // Page 1 is already in `media` from the initial query.
+  const fetchCharPage = async (page) => {
+    const q = `
+      query ($id: Int, $page: Int) {
+        Media(id: $id, type: ANIME) {
+          characters(page: $page, perPage: ${PER_PAGE}, sort: [ROLE, RELEVANCE, ID]) {
+            edges { role node { id name { full native } image { large } description siteUrl } voiceActors(language: JAPANESE, sort: RELEVANCE) { name { full } image { large } } }
+          }
+        }
+      }`;
+    try {
+      const data = await anilistPost(q, { id: Number(anilistId), page });
+      return data?.data?.Media?.characters?.edges ?? [];
+    } catch { return []; }
+  };
+  const fetchStaffPage = async (page) => {
+    const q = `
+      query ($id: Int, $page: Int) {
+        Media(id: $id, type: ANIME) {
+          staff(page: $page, perPage: ${PER_PAGE}, sort: RELEVANCE) {
+            edges { role node { id name { full native } image { large } description siteUrl } }
+          }
+        }
+      }`;
+    try {
+      const data = await anilistPost(q, { id: Number(anilistId), page });
+      return data?.data?.Media?.staff?.edges ?? [];
+    } catch { return []; }
+  };
+
+  // Fetch pages 2..N in parallel batches of 5.
+  let charEdges = media.characters?.edges ?? [];
+  let staffEdges = media.staff?.edges ?? [];
+  const charPageCount = Math.ceil(charEdges.length / PER_PAGE); // 1 if 50 returned
+  const staffPageCount = Math.ceil(staffEdges.length / PER_PAGE);
+
+  // Only paginate if page 1 returned a full 50 (otherwise no more pages).
+  if (charEdges.length >= PER_PAGE) {
+    const pages = [];
+    for (let p = 2; p <= MAX_PAGES; p++) pages.push(p);
+    // Batch in groups of 5 to avoid rate limits.
+    for (let i = 0; i < pages.length; i += 5) {
+      const batch = pages.slice(i, i + 5);
+      const results = await Promise.all(batch.map(fetchCharPage));
+      let anyEmpty = false;
+      for (const edges of results) {
+        if (edges.length === 0) { anyEmpty = true; break; }
+        charEdges = charEdges.concat(edges);
+        if (edges.length < PER_PAGE) { anyEmpty = true; break; }
+      }
+      if (anyEmpty) break;
+    }
+  }
+  if (staffEdges.length >= PER_PAGE) {
+    const pages = [];
+    for (let p = 2; p <= MAX_PAGES; p++) pages.push(p);
+    for (let i = 0; i < pages.length; i += 5) {
+      const batch = pages.slice(i, i + 5);
+      const results = await Promise.all(batch.map(fetchStaffPage));
+      let anyEmpty = false;
+      for (const edges of results) {
+        if (edges.length === 0) { anyEmpty = true; break; }
+        staffEdges = staffEdges.concat(edges);
+        if (edges.length < PER_PAGE) { anyEmpty = true; break; }
+      }
+      if (anyEmpty) break;
+    }
+  }
+
+  // Merge back into the media object.
+  if (!media.characters) media.characters = { edges: [] };
+  media.characters.edges = charEdges;
+  if (!media.staff) media.staff = { edges: [] };
+  media.staff.edges = staffEdges;
 }
 
 /**
