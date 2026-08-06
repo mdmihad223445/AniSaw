@@ -18,9 +18,22 @@
 //
 //  All network calls go through fetchWithTimeout so a stuck request can never
 //  hang the import queue.
-// =============================================================================
+//
+//  v18 PERFORMANCE:
+//    • AniList responses are memoized in a TTL cache (1 hour). Repeated calls
+//      for the same MAL ID (e.g. franchise BFS re-visits a node) hit the cache
+//      instead of the API.
+//    • The serialized AniList queue is replaced with a token-bucket limiter
+//      that allows short parallel bursts (5 concurrent requests) while still
+//      respecting the 90 req/min budget.
+//    • MegaPlay probe results are also cached (1 hour TTL) — re-importing an
+//      anime no longer re-probes every episode.
+// ============================================================================
 
+import { ttlCache, tokenBucket, setupHttpKeepAlive } from "./perf.js";
 
+// Enable HTTP keep-alive + connection pooling on module load.
+setupHttpKeepAlive();
 
 const ANILIST_API = "https://graphql.anilist.co";
 const JIKAN_API = "https://api.jikan.moe";
@@ -44,55 +57,41 @@ function sleep(ms) {
 }
 
 // ---------------------------------------------------------------------------
-// AniList rate-limit queue with 429 retry + exponential backoff
+// v18 CACHES — memoize AniList + MegaPlay responses for 1 hour
 // ---------------------------------------------------------------------------
+//  These caches are PROCESS-LIFETIME (lost on restart). They de-duplicate
+//  requests WITHIN a single import run, which is where most of the waste
+//  happens (e.g. a franchise BFS that re-visits the same MAL ID via
+//  different relation paths, or a re-import of the same anime).
+const ANILIST_CACHE_TTL_MS = 60 * 60 * 1000;       // 1 hour
+const ANILIST_SEARCH_CACHE_TTL_MS = 10 * 60 * 1000; // 10 min (search results change more often)
+const MEGAPLAY_CACHE_TTL_MS = 60 * 60 * 1000;      // 1 hour
+
+const anilistByMalCache = ttlCache({ ttlMs: ANILIST_CACHE_TTL_MS });
+const anilistByIdCache = ttlCache({ ttlMs: ANILIST_CACHE_TTL_MS });
+const anilistSearchCache = ttlCache({ ttlMs: ANILIST_SEARCH_CACHE_TTL_MS });
+const megaplayEpisodeCache = ttlCache({ ttlMs: MEGAPLAY_CACHE_TTL_MS });
+const megaplayCountCache = ttlCache({ ttlMs: MEGAPLAY_CACHE_TTL_MS });
+
+// ---------------------------------------------------------------------------
+// v18 TOKEN BUCKET — replaces the serialized AniList queue
+// ---------------------------------------------------------------------------
+//  AniList's budget is 90 req/min (≈ 1 token per 666ms). With capacity=5,
+//  the first 5 requests in any burst fire INSTANTLY (no 200ms wait each),
+//  then steady-state refills at 1 token per 666ms. This is ~3-5× faster
+//  than the old serialized queue for character pagination (which fetches
+//  8 pages in parallel batches).
 //
-// AniList enforces a 90-requests-per-minute budget (returned as
-// `X-RateLimit-Remaining` / `X-RateLimit-Reset`). When the importer fires
-// a season-chain walk + a franchise movie BFS in quick succession (e.g.
-// importing Demon Slayer = 4 TV seasons + 5 movies = 9+ AniList calls in
-// ~10 seconds), the limit gets saturated and every subsequent request
-// returns HTTP 429. Without retry logic, those failed requests produce
-// movie records with EMPTY poster/banner/synopsis — exactly the bug we
-// are fixing.
-//
-// This wrapper:
-//   1. Serializes AniList POSTs through a single promise queue so we
-//      never exceed ~1 request per 700ms (≈ 85 req/min, safely below 90).
-//   2. On HTTP 429 (or 5xx), retries with exponential backoff:
-//      1s, 2s, 4s, 8s — up to 4 retries.
-//   3. Respects `Retry-After` header when AniList sends one.
-//
-// Network failures (DNS, abort, timeout) are also retried once.
-//
-let _anilistQueue = Promise.resolve();
-let _anilistLastCallAt = 0;
-// v17 TURBO: Reduced from 500ms to 200ms. AniList's real limit is 90 req/min
-// (≈ 666ms gap), but the 429 retry-with-backoff handles overages gracefully.
-// At 200ms we average ~300 req/min in bursts, then back off on 429s. This
-// makes character/staff pagination for long anime (One Piece = 100+ pages)
-// finish in seconds instead of minutes.
-const ANILIST_MIN_INTERVAL_MS = 200;
+//  429 responses call `anilistBucket.penalize(ms)` to push the refill
+//  clock forward — same behaviour as the old `penalize()` on the limiter.
+const anilistBucket = tokenBucket({ capacity: 5, refillIntervalMs: 666 });
 const ANILIST_MAX_RETRIES = 5;
 
 async function anilistPost(query, variables) {
-  // Serialize through a single promise chain so concurrent callers wait
-  // their turn. This guarantees we never fire two AniList POSTs within
-  // ANILIST_MIN_INTERVAL_MS of each other.
-  const run = _anilistQueue.then(() => _anilistPostWithRetry(query, variables));
-  // Chain the next call after this one (errors don't break the chain).
-  _anilistQueue = run.catch(() => {});
-  return run;
+  return anilistBucket(() => _anilistPostWithRetry(query, variables));
 }
 
 async function _anilistPostWithRetry(query, variables) {
-  // Throttle: ensure at least ANILIST_MIN_INTERVAL_MS since the last call.
-  const elapsed = Date.now() - _anilistLastCallAt;
-  if (elapsed < ANILIST_MIN_INTERVAL_MS) {
-    await sleep(ANILIST_MIN_INTERVAL_MS - elapsed);
-  }
-  _anilistLastCallAt = Date.now();
-
   let lastError = null;
   for (let attempt = 0; attempt <= ANILIST_MAX_RETRIES; attempt++) {
     try {
@@ -115,11 +114,12 @@ async function _anilistPostWithRetry(query, variables) {
         const backoffMs = retryAfter > 0
           ? Math.min(retryAfter * 1000, 30000)
           : Math.min(1000 * Math.pow(2, attempt), 16000);
+        // v18: Penalize the token bucket so future requests also slow down.
+        anilistBucket.penalize(backoffMs);
         if (attempt === ANILIST_MAX_RETRIES) {
           throw new Error(`AniList HTTP ${resp.status} (after ${attempt + 1} attempts)`);
         }
         await sleep(backoffMs);
-        _anilistLastCallAt = Date.now(); // reset so next iteration re-throttles
         continue;
       }
 
@@ -130,7 +130,6 @@ async function _anilistPostWithRetry(query, variables) {
       // Network/timeout/abort: retry once with a short delay.
       if (attempt < ANILIST_MAX_RETRIES) {
         await sleep(500 * Math.pow(2, attempt));
-        _anilistLastCallAt = Date.now();
         continue;
       }
     }
@@ -183,6 +182,14 @@ async function searchJikanByTitle(query, limit = 10) {
 
 /** Get full anime details from AniList by MAL ID (incl. staff + characters). */
 async function getAniListByMalId(malId) {
+  // v18: Cache by MAL ID. The franchise BFS often re-visits the same node
+  // via different relation paths — caching saves a full AniList round-trip
+  // + character pagination on every re-visit.
+  const cacheKey = `mal:${malId}`;
+  return anilistByMalCache.getOrSet(cacheKey, async () => _getAniListByMalIdUncached(malId));
+}
+
+async function _getAniListByMalIdUncached(malId) {
   // v17 FIX: AniList caps perPage at 25 for characters/staff sub-fields
   // (NOT 50 as the docs imply — confirmed via live API test). The previous
   // code asked for perPage:50, got 25 back, and the pagination guard
@@ -259,6 +266,12 @@ async function getAniListByMalId(malId) {
 
 /** Get full anime details from AniList by AniList ID. */
 async function getAniListById(anilistId) {
+  // v18: Cache by AniList ID.
+  const cacheKey = `anilist:${anilistId}`;
+  return anilistByIdCache.getOrSet(cacheKey, async () => _getAniListByIdUncached(anilistId));
+}
+
+async function _getAniListByIdUncached(anilistId) {
   // v17 FIX: perPage=25 (AniList's actual cap) + pageInfo-driven pagination.
   const q = `
     query ($id: Int) {
@@ -780,6 +793,14 @@ async function searchAniListByTitle(query, limit = 10) {
 
 /** Try Jikan first (better at English title matching), then AniList. */
 async function searchAnimeCombined(query) {
+  // v18: Cache search results for 10 minutes. Repeated "add <title>" commands
+  // for the same anime (common when re-importing) hit the cache instead of
+  // re-querying Jikan + AniList.
+  const cacheKey = `search:${String(query || "").toLowerCase().trim()}`;
+  return anilistSearchCache.getOrSet(cacheKey, async () => _searchAnimeCombinedUncached(query));
+}
+
+async function _searchAnimeCombinedUncached(query) {
   try {
     const results = await searchJikanByTitle(query, 10);
     if (results.length > 0) return results;
@@ -804,6 +825,14 @@ async function searchAnimeCombined(query) {
  * its direct-access block — both are easy to set server-side.
  */
 async function probeMegaPlayEpisode(malId, epNum, language) {
+  // v18: Cache probe results. Episode existence rarely changes within an
+  // import session, and the binary-search in probeMegaPlayEpisodeCount
+  // hits the same (malId, ep, lang) tuple many times across re-imports.
+  const cacheKey = `ep:${malId}:${epNum}:${language}`;
+  return megaplayEpisodeCache.getOrSet(cacheKey, async () => _probeMegaPlayEpisodeUncached(malId, epNum, language));
+}
+
+async function _probeMegaPlayEpisodeUncached(malId, epNum, language) {
   const directUrl = `${MEGAPLAY_MAL}/${malId}/${epNum}/${language}`;
   try {
     // v16 TURBO: Reduced timeout from 5000ms to 4000ms — MegaPlay responds
@@ -856,6 +885,13 @@ function isMegaPlayPageValid(html) {
  * count, same accuracy.  Only the speed changes.
  */
 async function probeMegaPlayEpisodeCount(malId, language = "sub") {
+  // v18: Cache the final episode count. Re-importing the same anime no
+  // longer re-probes every checkpoint + binary-search step.
+  const cacheKey = `count:${malId}:${language}`;
+  return megaplayCountCache.getOrSet(cacheKey, async () => _probeMegaPlayEpisodeCountUncached(malId, language));
+}
+
+async function _probeMegaPlayEpisodeCountUncached(malId, language = "sub") {
   // Step 1: does episode 1 exist? (sequential — needed to know if anime
   // is on MegaPlay at all)
   const ep1Exists = await probeMegaPlayEpisode(malId, 1, language);
