@@ -1947,9 +1947,6 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
     return () => window.clearInterval(t);
   }, []);
   const [searchUser, setSearchUser] = useState("");
-  // v12.4: Cache of user devices (IP/MAC per user). Keyed by user ID.
-  // Loaded in the background when the Users tab is opened.
-  const [deviceCache, setDeviceCache] = useState<Record<string, { ip: string; mac: string }>>({});
   const [showCreate, setShowCreate] = useState(false);
   const canEditUser = (target: User) => !!currentUser && currentUser.id !== target.id && roleRank[currentUser.role] > roleRank[target.role];
   const canEditRole = (target: User) => canEditUser(target) && roleOptions.length > 0;
@@ -2022,17 +2019,28 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
   };
   const visibleUsers = data.users.filter((user) => [user.username, user.email, user.fullName ?? ""].join(" ").toLowerCase().includes(searchUser.toLowerCase()));
 
-  // v12.4: Fetch IP/MAC for all visible users in the background.
-  // We batch the requests and only fetch once per user (cached in deviceCache).
+  // v15: Fetch IP/MAC for all visible users. We re-fetch on every mount of
+  // the Users tab (the dependency is just visibleUsers IDs + a mount flag)
+  // so a freshly-logged-in user's IP/MAC appears immediately when the
+  // admin opens the tab. The "hidden-by-browser" string the server stores
+  // when the user hasn't typed their MAC is mapped to "—" so the column
+  // doesn't look broken.
+  const [deviceCache, setDeviceCache] = useState<Record<string, { ip: string; mac: string }>>({});
+  const [deviceCacheToken, setDeviceCacheToken] = useState(0); // bump to force refresh
   useEffect(() => {
-    const missing = visibleUsers.filter((u) => !deviceCache[u.id]).map((u) => u.id);
-    if (missing.length === 0) return;
     let alive = true;
-    Promise.all(missing.map(async (userId) => {
+    Promise.all(visibleUsers.map(async (user) => {
+      const userId = user.id;
       try {
         const devs = await listUserDevices(userId);
         const latest = devs[0]; // devices are sorted by last_seen_at DESC
-        return { userId, ip: latest?.ip || "—", mac: latest?.mac || "—" };
+        const rawMac = (latest?.mac || "").trim();
+        const ip = latest?.ip && latest.ip !== "unknown" ? latest.ip : "—";
+        // "hidden-by-browser" is the placeholder the server stores when the
+        // user hasn't manually entered their MAC. Show "—" instead so the
+        // column doesn't look broken.
+        const mac = rawMac && rawMac !== "hidden-by-browser" ? rawMac : "—";
+        return { userId, ip, mac };
       } catch {
         return { userId, ip: "—", mac: "—" };
       }
@@ -2045,7 +2053,9 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
       });
     });
     return () => { alive = false; };
-  }, [visibleUsers.map((u) => u.id).join(","), deviceCache === undefined]);
+    // Re-run when the visible user list changes OR when the admin explicitly
+    // requests a refresh (deviceCacheToken bump).
+  }, [visibleUsers.map((u) => u.id).join(","), deviceCacheToken]);
 
   // Reusable inline UI for the days/hours/minutes/seconds duration picker.
   // `value` / `onChange` is the {days,hours,minutes,seconds} tuple.
@@ -2090,6 +2100,7 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
         placeholder="Search by name, username, or email"
         style={{ flex: 1, minWidth: 200, padding: "10px 12px", background: "#1a1a1a", border: "1px solid #333", borderRadius: 8, color: "#fff", fontSize: 14 }}
       />
+      <button className="btn-outline" onClick={() => setDeviceCacheToken((n) => n + 1)} title="Re-fetch IP / MAC for every user">↻ Refresh IP/MAC</button>
       <button className="btn-primary" onClick={() => setShowCreate(!showCreate)}>+ Create User</button>
     </div>
 
@@ -2141,7 +2152,7 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
             <DurationPicker value={editPremium} onChange={setEditPremium} disabled={!canEditRole(editing)} />
             <div style={{ marginTop: 12, display: "flex", gap: 24, flexWrap: "wrap", fontSize: 13 }}>
               {editingExistingPremium && (
-                <span><strong style={{ color: "#d4af37" }}>Given at:</strong> {formatIst(editing!.premiumGrantedAt) || "—"}</span>
+                <span><strong style={{ color: "#d4af37" }}>Add at:</strong> {formatIst(editing!.premiumGrantedAt) || "—"}</span>
               )}
               <span><strong style={{ color: "#d4af37" }}>End at:</strong> {editEffectivePreview || "—"}</span>
               <span style={{ fontFamily: "monospace", color: editCountdownMs > 0 ? "#4ade80" : "#ef4444" }}>
@@ -2168,9 +2179,9 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
             <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>Username</th>
             <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>Email</th>
             <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>Role</th>
-            <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>Premium expiry</th>
-            <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>IP</th>
-            <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>MAC</th>
+            <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>Premium time</th>
+            <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }} title="The user's current public IP (auto-captured on login)">IP</th>
+            <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }} title="The user's MAC address — only shown if the user typed it in their Settings page. Browsers cannot read MAC automatically. Shows — when not provided.">MAC</th>
             <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600, textAlign: "right" }}>Actions</th>
           </tr>
         </thead>
@@ -2199,20 +2210,21 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
                   {/* v12.4: Keep role icons (crown, etc.) — only remove the verification icon */}
                   <RoleBadge role={user.role} verified={false} />
                 </td>
-                <td style={{ padding: "10px 8px", fontSize: 12 }}>
+                <td style={{ padding: "10px 8px", fontSize: 12, minWidth: 180 }}>
                   {isPremium ? (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                      <span style={{ color: "#d4af37" }}>Ends: {formatIst(user.premiumExpiresAt)}</span>
-                      <span style={{ fontFamily: "monospace", color: expired ? "#ef4444" : "#4ade80" }}>
-                        {expired ? "Expired — reverting" : `${String(cd.days).padStart(2, "0")}d ${String(cd.hours).padStart(2, "0")}h ${String(cd.minutes).padStart(2, "0")}m ${String(cd.seconds).padStart(2, "0")}s`}
+                    <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                      <span style={{ color: "#d4af37" }}><strong style={{ fontWeight: 700 }}>Add at:</strong> {formatIst(user.premiumGrantedAt) || "—"}</span>
+                      <span style={{ color: "#d4af37" }}><strong style={{ fontWeight: 700 }}>End at:</strong> {formatIst(user.premiumExpiresAt)}</span>
+                      <span style={{ fontFamily: "monospace", color: expired ? "#ef4444" : "#4ade80", fontWeight: 700 }}>
+                        {expired ? "Expired — reverting" : `⏳ ${String(cd.days).padStart(2, "0")}d ${String(cd.hours).padStart(2, "0")}h ${String(cd.minutes).padStart(2, "0")}m ${String(cd.seconds).padStart(2, "0")}s`}
                       </span>
                     </div>
                   ) : (
                     <span style={{ color: "#666" }}>—</span>
                   )}
                 </td>
-                <td style={{ padding: "10px 8px", fontFamily: "monospace", fontSize: 12, color: "#aaa" }}>{dev.ip}</td>
-                <td style={{ padding: "10px 8px", fontFamily: "monospace", fontSize: 12, color: "#aaa" }}>{dev.mac}</td>
+                <td style={{ padding: "10px 8px", fontFamily: "monospace", fontSize: 12, color: dev.ip === "—" ? "#555" : "#aaa" }}>{dev.ip === "…" ? <span style={{ color: "#555" }}>loading…</span> : dev.ip}</td>
+                <td style={{ padding: "10px 8px", fontFamily: "monospace", fontSize: 12, color: dev.mac === "—" ? "#555" : "#4ade80" }} title={dev.mac === "—" ? "User hasn't entered their MAC in Settings. Browsers cannot read MAC automatically." : "User-entered MAC"}>{dev.mac === "…" ? <span style={{ color: "#555" }}>loading…</span> : dev.mac}</td>
                 <td style={{ padding: "10px 8px", textAlign: "right" }}>
                   <button className="btn-outline" style={{ marginRight: 6 }} onClick={() => beginEdit(user)}>Edit</button>
                   <button className="danger" disabled={!canEditUser(user)} onClick={() => deleteUser(user)}>Delete</button>

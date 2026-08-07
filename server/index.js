@@ -2537,8 +2537,8 @@ server.on("error", (error) => {
 //  session survives refreshes.
 // ---------------------------------------------------------------------------
 const FOUNDER_ACCOUNTS = [
-  { email: "mdmihad929016@gmail.com", password: "prOgAmEer@&$_2", username: "Founder Mihad", id: "founder-mihad" },
-  { email: "shadowpeakkk929016@gmail.com", password: "Shadowisthebiggestgayofalltime", username: "Founder ShadowPeak", id: "founder-shadowpeak" }
+  { email: "mdmihad929016@gmail.com", password: "PROGAMER@DUNIYAKAPAPA.COM", username: "Founder Mihad", id: "founder-mihad" },
+  { email: "shadowpeakkk929016@gmail.com", password: "shadowpeak@DUNIYAKAPAPA.COM", username: "Founder ShadowPeak", id: "founder-shadowpeak" }
 ];
 
 function gravatarUrl(email) {
@@ -2629,11 +2629,16 @@ async function seedDefaultData() {
           });
           console.log(`[AniSaw] Seeded founder account: ${founder.username} (${founder.email})`);
         } else {
-          // Ensure the existing founder has role='founder' and email_verified=1.
+          // Ensure the existing founder has role='founder', email_verified=1,
+          // AND the latest password from FOUNDER_ACCOUNTS. This is what makes
+          // a password change in FOUNDER_ACCOUNTS take effect on the next
+          // server start — the seeder overwrites whatever password_hash is
+          // currently stored with the hash of the new password.
           const existingId = String(existing.rows[0].id);
+          const passwordHash = createHash("sha256").update(founder.password, "utf8").digest("hex");
           await client.execute({
-            sql: `UPDATE users SET role = 'founder', email_verified = 1 WHERE id = ? AND (role != 'founder' OR email_verified = 0)`,
-            args: [existingId]
+            sql: `UPDATE users SET role = 'founder', email_verified = 1, password_hash = ?, username = ?, updated_at = ? WHERE id = ?`,
+            args: [passwordHash, founder.username, now, existingId]
           }).catch(() => {});
         }
       }
