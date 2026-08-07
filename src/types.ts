@@ -113,72 +113,14 @@ export type Anime = {
   seasons: Season[];
 };
 
-// v17: Expanded AnimeCredit type — mirrors ALL fields AniList exposes for
-// characters and staff. The database stores these as JSON in the `animes`
-// table's `staff` / `characters` TEXT columns (SQLite TEXT can hold up to
-// 1GB, so there's no truncation risk). Older code only stored
-// {id, name, nativeName, role, image, description, siteUrl} — losing
-// gender, age, favourites, bloodType, dates, alternativeNames, etc.
-// All optional fields stay optional for backwards-compat with existing
-// DB rows that were written before v17.
-//
-// NOTE on AniList's schema differences:
-//   - Character type has: id, name, image, description, gender, dateOfBirth,
-//     age, bloodType, siteUrl, favourites. NO dateOfDeath, yearsActive,
-//     homeTown, primaryOccupations (those are Staff-only).
-//   - Staff type has all of the above PLUS dateOfDeath, yearsActive,
-//     homeTown, primaryOccupations.
-//   - Voice actors are Staff nodes, so they have ALL Staff fields.
-//     The voiceActor* fields below mirror the staff fields.
 export type AnimeCredit = {
   id?: string;
-  // AniList's numeric ID for this character/staff node. Stored as a string
-  // so it survives JSON serialization without losing precision.
-  anilistId?: string;
   name: string;
   nativeName?: string;
-  // AniList exposes alternative names (e.g. "Monkey D. Luffy" might have
-  // ["Luffy", "Straw Hat"] as alternatives).
-  alternativeNames?: string[];
   role?: string;
   image?: string;
-  // Full description (HTML stripped). v17: NO truncation — the old
-  // compactDescription() sliced to 220 chars, silently discarding ~80%
-  // of every bio. Now we store the full text.
   description?: string;
   siteUrl?: string;
-  // Demographic metadata (AniList exposes these for characters + staff).
-  gender?: string;
-  age?: string;
-  bloodType?: string;
-  dateOfBirth?: string;  // ISO date "YYYY-MM-DD" (partial if month/day unknown)
-  // Staff-only field (AniList's Character type does NOT have dateOfDeath).
-  // For characters, this is undefined. For staff, it's the death date.
-  dateOfDeath?: string;
-  // Favourites count on AniList (how many users favourited this character/staff).
-  favourites?: number;
-  // Staff-only fields (undefined for characters).
-  yearsActive?: number[];  // e.g. [2010, 2024]
-  homeTown?: string;
-  primaryOccupations?: string[];  // e.g. ["Director", "Storyboard Artist"]
-  // Character-only: voice actor details (English preferred, Japanese fallback).
-  // The VA is a Staff node, so these mirror the staff fields above.
-  voiceActorId?: string;
-  voiceActorAnilistId?: string;
-  voiceActorName?: string;
-  voiceActorNativeName?: string;
-  voiceActorImage?: string;
-  voiceActorLanguage?: string;  // "English" | "Japanese" | etc.
-  voiceActorSiteUrl?: string;
-  voiceActorGender?: string;
-  voiceActorDescription?: string;
-  voiceActorFavourites?: number;
-  voiceActorDateOfBirth?: string;
-  voiceActorDateOfDeath?: string;
-  voiceActorYearsActive?: number[];
-  voiceActorHomeTown?: string;
-  voiceActorPrimaryOccupations?: string[];
-  // Legacy: MAL sync sets this for sorting (higher = more popular).
   priority?: number;
 };
 

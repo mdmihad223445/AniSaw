@@ -36,87 +36,24 @@ export const blankAnime = (): Anime => ({
   seasons: []
 });
 
-// v17: AniListMedia type expanded to mirror ALL fields the scraper
-// queries. This ensures the frontend's AniList imports and the server's
-// scraper see the same shape — no silent field loss when an import comes
-// through the frontend's addAnimeByAniList path instead of the server's
-// /api/scraper/add path.
 export type AniListMedia = {
   id: number;
   idMal?: number;
   format?: Anime["format"];
   season?: Anime["season"];
   seasonYear?: number;
-  startDate?: { year?: number; month?: number; day?: number };
-  endDate?: { year?: number; month?: number; day?: number };
+  startDate?: { year?: number };
   status?: string;
   title?: { english?: string; romaji?: string; native?: string };
   description?: string;
-  coverImage?: { large?: string; extraLarge?: string; medium?: string; color?: string };
+  coverImage?: { large?: string; extraLarge?: string };
   bannerImage?: string;
-  episodes?: number;
-  duration?: number;
-  source?: string;
   genres?: string[];
   tags?: { name: string }[];
   averageScore?: number;
   studios?: { nodes?: { name: string }[] };
-  staff?: {
-    pageInfo?: { hasNextPage?: boolean; total?: number; currentPage?: number; lastPage?: number };
-    edges?: {
-      role?: string;
-      node?: {
-        id?: number;
-        name?: { first?: string; middle?: string; last?: string; full?: string; native?: string; alternative?: string[] };
-        image?: { large?: string; medium?: string };
-        description?: string;
-        siteUrl?: string;
-        gender?: string;
-        age?: string;
-        bloodType?: string;
-        dateOfBirth?: { year?: number; month?: number; day?: number };
-        dateOfDeath?: { year?: number; month?: number; day?: number };
-        favourites?: number;
-        yearsActive?: number[];
-        homeTown?: string;
-        primaryOccupations?: string[];
-      };
-    }[];
-  };
-  characters?: {
-    pageInfo?: { hasNextPage?: boolean; total?: number; currentPage?: number; lastPage?: number };
-    edges?: {
-      role?: string;
-      node?: {
-        id?: number;
-        name?: { first?: string; middle?: string; last?: string; full?: string; native?: string; alternative?: string[] };
-        image?: { large?: string; medium?: string };
-        description?: string;
-        siteUrl?: string;
-        gender?: string;
-        age?: string;
-        bloodType?: string;
-        dateOfBirth?: { year?: number; month?: number; day?: number };
-        dateOfDeath?: { year?: number; month?: number; day?: number };
-        favourites?: number;
-      };
-      voiceActors?: {
-        id?: number;
-        name?: { first?: string; middle?: string; last?: string; full?: string; native?: string };
-        image?: { large?: string };
-        language?: string;
-        description?: string;
-        siteUrl?: string;
-        gender?: string;
-        dateOfBirth?: { year?: number; month?: number; day?: number };
-        dateOfDeath?: { year?: number; month?: number; day?: number };
-        favourites?: number;
-        yearsActive?: number[];
-        homeTown?: string;
-        primaryOccupations?: string[];
-      }[];
-    }[];
-  };
+  staff?: { edges?: { role?: string; node?: { id?: number; name?: { full?: string; native?: string }; image?: { large?: string }; description?: string; siteUrl?: string } }[] };
+  characters?: { edges?: { role?: string; node?: { id?: number; name?: { full?: string; native?: string }; image?: { large?: string }; description?: string; siteUrl?: string }; voiceActors?: { name?: { full?: string }; image?: { large?: string } }[] }[] };
   isAdult?: boolean;
 };
 
@@ -139,11 +76,7 @@ export const parseAniListJson = (json: any): any => {
   return json?.data;
 };
 export const stripHtml = (text?: string | null) => String(text || "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").trim();
-// v17: compactDescription NO LONGER TRUNCATES. The old `.slice(0, 220)` was
-// silently discarding ~80% of every character/staff bio. AniList is the
-// source of truth — we store the FULL description. The function name is kept
-// for backwards-compat with existing callers.
-export const compactDescription = (text?: string | null) => stripHtml(text).replace(/\s+/g, " ").trim();
+export const compactDescription = (text?: string | null) => stripHtml(text).replace(/\s+/g, " ").slice(0, 220);
 export const creditKey = (credit: AnimeCredit) => credit.id || `${credit.name}:${credit.role || ""}`;
 export const normalizedCreditName = (value?: string | null) => String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 export const creditPriority = (credit: AnimeCredit) => {
@@ -171,37 +104,13 @@ export const creditPriority = (credit: AnimeCredit) => {
         : 3;
   return base * 1000000 + noImagePenalty + creatorNameBoost - (credit.priority || 0);
 };
-// v17: dedupeCredits now dedupes by AniList ID FIRST (the authoritative
-// identifier), falling back to name+role only when no AniList ID is present
-// (e.g. for legacy MAL-synced credits). The old logic deduped by name+role
-// only, which meant:
-//   - If AniList returned the same character twice (rare pagination overlap),
-//     both copies were kept.
-//   - If two different characters happened to share the same name (e.g.
-//     "Akira" for different characters), one was wrongly dropped.
-// Deduping by AniList ID fixes both issues — every character/staff has a
-// unique numeric ID on AniList, so this is the correct primary key.
 export const dedupeCredits = (credits: AnimeCredit[]) => {
-  const seenIds = new Set<string>();
-  const seenNameRole = new Set<string>();
+  const seen = new Set<string>();
   return credits.filter((credit) => {
     if (!credit.name) return false;
-    // Prefer AniList ID dedup when available.
-    if (credit.anilistId) {
-      if (seenIds.has(credit.anilistId)) return false;
-      seenIds.add(credit.anilistId);
-      return true;
-    }
-    // Fall back to legacy id field (e.g. "anilist-staff-12345").
-    if (credit.id) {
-      if (seenIds.has(credit.id)) return false;
-      seenIds.add(credit.id);
-      return true;
-    }
-    // No IDs available — dedupe by normalized name+role (legacy behaviour).
     const key = `${normalizedCreditName(credit.name)}:${String(credit.role || "").toLowerCase().replace(/\s+/g, " ").trim()}`;
-    if (seenNameRole.has(key)) return false;
-    seenNameRole.add(key);
+    if (seen.has(key)) return false;
+    seen.add(key);
     return true;
   }).sort((a, b) => creditPriority(a) - creditPriority(b) || a.name.localeCompare(b.name));
 };
@@ -223,107 +132,31 @@ export const validUsername = (value: string) => /^[a-z0-9._]+$/.test(value);
 export const generateUserId = () => `u_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
 export const fallbackImage = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='720' viewBox='0 0 480 720'%3E%3Crect width='480' height='720' fill='%23090909'/%3E%3Cpath d='M144 392h192L276 300l-44 58-28-36z' fill='%23222222'/%3E%3Ccircle cx='202' cy='270' r='26' fill='%23333333'/%3E%3Ctext x='240' y='460' text-anchor='middle' fill='%23777777' font-family='Arial' font-size='28' font-weight='700'%3EAniSaw%3C/text%3E%3C/svg%3E";
 
-// v17: Helper to format an AniList date object {year, month, day} into
-// an ISO date string "YYYY-MM-DD". Missing parts are left empty, so a date
-// with only a year becomes "2020--" (we strip trailing dashes for cleanliness).
-// Returns undefined when no date parts are present.
-const formatAniListDate = (d?: { year?: number; month?: number; day?: number }): string | undefined => {
-  if (!d || (!d.year && !d.month && !d.day)) return undefined;
-  const y = d.year ? String(d.year) : "";
-  const m = d.month ? String(d.month).padStart(2, "0") : "";
-  const day = d.day ? String(d.day).padStart(2, "0") : "";
-  const s = `${y}-${m}-${day}`.replace(/-+$/, "").replace(/^-+/, "");
-  return s || undefined;
-};
-
-// v17: Map an AniList character edge to the expanded AnimeCredit shape.
-// Queries ENGLISH voice actors first (user preference); if the character
-// has no English VA, the voice actor fields are left empty (the server-side
-// scraper has a Japanese-VA fallback pass that fills these in for anime
-// imported via Auto-Add; frontend imports skip the fallback for speed).
-//
-// NOTE: AniList's Character type does NOT have dateOfDeath, yearsActive,
-// homeTown, or primaryOccupations — those are Staff-only. We only set
-// these on the voice actor (who IS a Staff node).
-const mapAniListCharacterEdge = (edge: NonNullable<NonNullable<AniListMedia["characters"]>["edges"]>[number]): AnimeCredit => {
-  const node = edge.node || {};
-  const voiceActor = edge.voiceActors?.[0];
-  const alternatives = Array.isArray(node.name?.alternative)
-    ? node.name!.alternative!.filter(Boolean)
-    : [];
-  return {
-    id: node.id ? `anilist-character-${node.id}` : undefined,
-    anilistId: node.id ? String(node.id) : undefined,
-    name: node.name?.full || node.name?.native || "",
-    nativeName: node.name?.native || "",
-    alternativeNames: alternatives,
-    role: [edge.role, voiceActor?.name?.full ? `VA: ${voiceActor.name.full}` : ""].filter(Boolean).join(" - ") || "Character",
-    image: node.image?.large || "",
-    description: compactDescription(node.description),
-    siteUrl: node.siteUrl || "",
-    gender: node.gender || undefined,
-    age: node.age || undefined,
-    bloodType: node.bloodType || undefined,
-    dateOfBirth: formatAniListDate(node.dateOfBirth),
-    // No dateOfDeath on Character type (Staff-only field).
-    favourites: typeof node.favourites === "number" ? node.favourites : undefined,
-    // Voice actor (Staff node) — has all Staff fields.
-    voiceActorId: voiceActor?.id ? `anilist-staff-${voiceActor.id}` : undefined,
-    voiceActorAnilistId: voiceActor?.id ? String(voiceActor.id) : undefined,
-    voiceActorName: voiceActor?.name?.full || "",
-    voiceActorNativeName: voiceActor?.name?.native || "",
-    voiceActorImage: voiceActor?.image?.large || "",
-    voiceActorLanguage: voiceActor?.language
-      ? (voiceActor.language.charAt(0).toUpperCase() + voiceActor.language.slice(1).toLowerCase())
-      : (voiceActor ? "English" : ""),
-    voiceActorSiteUrl: voiceActor?.siteUrl || "",
-    voiceActorGender: voiceActor?.gender || undefined,
-    voiceActorDescription: compactDescription(voiceActor?.description),
-    voiceActorFavourites: typeof voiceActor?.favourites === "number" ? voiceActor.favourites : undefined,
-    voiceActorDateOfBirth: formatAniListDate(voiceActor?.dateOfBirth),
-    voiceActorDateOfDeath: formatAniListDate(voiceActor?.dateOfDeath),
-    voiceActorYearsActive: Array.isArray(voiceActor?.yearsActive) ? voiceActor!.yearsActive! : (voiceActor?.yearsActive ? [voiceActor.yearsActive] : []),
-    voiceActorHomeTown: voiceActor?.homeTown || undefined,
-    voiceActorPrimaryOccupations: Array.isArray(voiceActor?.primaryOccupations) ? voiceActor!.primaryOccupations! : [],
-  };
-};
-
-const mapAniListStaffEdge = (edge: NonNullable<NonNullable<AniListMedia["staff"]>["edges"]>[number]): AnimeCredit => {
-  const node = edge.node || {};
-  const alternatives = Array.isArray(node.name?.alternative)
-    ? node.name!.alternative!.filter(Boolean)
-    : [];
-  return {
-    id: node.id ? `anilist-staff-${node.id}` : undefined,
-    anilistId: node.id ? String(node.id) : undefined,
-    name: node.name?.full || node.name?.native || "",
-    nativeName: node.name?.native || "",
-    alternativeNames: alternatives,
-    role: edge.role || "Staff",
-    image: node.image?.large || "",
-    description: compactDescription(node.description),
-    siteUrl: node.siteUrl || "",
-    gender: node.gender || undefined,
-    age: node.age || undefined,
-    bloodType: node.bloodType || undefined,
-    dateOfBirth: formatAniListDate(node.dateOfBirth),
-    dateOfDeath: formatAniListDate(node.dateOfDeath),
-    favourites: typeof node.favourites === "number" ? node.favourites : undefined,
-    yearsActive: Array.isArray(node.yearsActive) ? node.yearsActive : (node.yearsActive ? [node.yearsActive] : []),
-    homeTown: node.homeTown || undefined,
-    primaryOccupations: Array.isArray(node.primaryOccupations) ? node.primaryOccupations : [],
-  };
-};
-
 export function animeFromAniList(media: AniListMedia): Anime {
   const genres = media.isAdult
     ? Array.from(new Set([...(media.genres?.length ? media.genres : ["Drama"]), "Hentai"]))
     : media.genres?.length ? media.genres : ["Action"];
-  // v17: Map ALL expanded fields. dedupeCredits now dedupes by AniList ID,
-  // so pagination overlap (same character returned twice) is correctly
-  // collapsed without losing any unique character.
-  const staff = dedupeCredits((media.staff?.edges ?? []).map(mapAniListStaffEdge));
-  const characters = dedupeCredits((media.characters?.edges ?? []).map(mapAniListCharacterEdge));
+  const staff = dedupeCredits((media.staff?.edges ?? []).map((edge) => ({
+    id: edge.node?.id ? `anilist-staff-${edge.node.id}` : undefined,
+    name: edge.node?.name?.full || "",
+    nativeName: edge.node?.name?.native || "",
+    role: edge.role || "Staff",
+    image: edge.node?.image?.large || "",
+    description: compactDescription(edge.node?.description),
+    siteUrl: edge.node?.siteUrl || ""
+  })));
+  const characters = dedupeCredits((media.characters?.edges ?? []).map((edge) => {
+    const voiceActor = edge.voiceActors?.[0];
+    return {
+      id: edge.node?.id ? `anilist-character-${edge.node.id}` : undefined,
+      name: edge.node?.name?.full || "",
+      nativeName: edge.node?.name?.native || "",
+      role: [edge.role, voiceActor?.name?.full ? `VA: ${voiceActor.name.full}` : ""].filter(Boolean).join(" - ") || "Character",
+      image: edge.node?.image?.large || "",
+      description: compactDescription(edge.node?.description),
+      siteUrl: edge.node?.siteUrl || ""
+    };
+  }));
   return {
     ...blankAnime(),
     id: `anilist-${media.id}`,

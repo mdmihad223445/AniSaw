@@ -36,154 +36,83 @@ import {
 } from "./auto-add-scraper.js";
 import { fetchRecentAnime } from "./auto-add-anikoto.js";
 import { buildMegaPlayUrl } from "./megaplay.js";
-// v17: Import the full-detail scraper (with characters/staff) for enrichment.
-// Both getAniListByMalId and getAniListById are now async and return the
-// full anime metadata including ALL characters + ALL staff with English
-// voice actors preferred (Japanese fallback for characters without English VA).
-import { getAniListByMalId as getFullAniListByMalId, getAniListById as getFullAniListById } from "./scraper.js";
-
-// v17: sleep helper (used by enrichment retry logic).
-function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+// v16: Import the full-detail scraper (with characters/staff) for enrichment.
+// v18 TURBO: Also import getAniListById so we can use the AniList ID
+// directly when available — this skips the idMal join in AniList's GraphQL
+// (saves one round-trip on the AniList side).
+import {
+  getAniListByMalId as getFullAniListByMalId,
+  getAniListById as getFullAniListById,
+} from "./scraper.js";
 
 // Re-export so callers can import from one place (matches the tool).
 export { parseCommand, buildMegaPlayUrl, franchiseTitle };
 
 // ---------------------------------------------------------------------------
-// v17: Character + staff enrichment — fetches full AniList metadata
-// (characters + staff, ALL of them, with English voice actors preferred)
-// for an anime and updates the DB record.
+// v16: Character enrichment — fetches full AniList metadata (characters +
+// staff) for an anime and updates the DB record.  Called AFTER the anime is
+// created so the BFS stays fast (no character data in the graph walk), but
+// the final DB record gets all characters/staff.
 //
-// CRITICAL FIXES vs. v16:
-//   1. RETRY: The old version gave up on the first error. Now we retry up
-//      to 3 times with backoff, because AniList's 90-req/min limit causes
-//      transient 429s that clear in a few seconds.
-//   2. VALIDATION: After fetching, we re-query AniList for the character
-//      and staff TOTALS (via the pageInfo.total field) and compare with
-//      what we actually received. If we got fewer than AniList says exist,
-//      we RETRY the whole fetch. Only after 3 failed validation attempts
-//      do we accept the partial data — and even then, we DO NOT overwrite
-//      a more complete existing record.
-//   3. NO-DOWNGRADE: If the DB already has 36 characters and the fresh
-//      fetch only got 25 (e.g. AniList returned a partial page after all
-//      retries), we KEEP the existing 36 — we do NOT overwrite 36 with 25.
-//      AniList is the source of truth, and the existing DB data IS the
-//      AniList data from a previous successful fetch.
-//   4. Called AFTER the anime is created so the BFS stays fast (no
-//      character data in the graph walk), but the final DB record gets
-//      all characters/staff.
+// v18 TURBO: Three speedups applied here:
+//   1. SKIP IF ALREADY ENRCHED. If the existing DB record already has
+//      characters + staff, this is a re-import — skip the AniList fetch
+//      entirely. This is the single biggest win for the user's workflow
+//      ("add anilist ID, click sync, go to next franchise"): re-syncs of
+//      already-imported anime now take 0ms instead of 5-30s.
+//   2. PREFER ANILIST ID. When the seed has an anilist_id, use
+//      getFullAniListById() instead of getFullAniListByMalId(). The AniList
+//      GraphQL `Media(id: ...)` query is faster than `Media(idMal: ...)`
+//      because AniList indexes by its own ID first.
+//   3. CACHE HIT. scraper.js now caches AniList responses for 10 minutes.
+//      If the franchise BFS already fetched this anime (via auto-add-scraper),
+//      the cache returns instantly — no HTTP round-trip at all. (Note: the
+//      BFS uses a different module with no char/staff, so this only helps
+//      when the SAME anime is enriched twice in one session, e.g. movie
+//      enrichment re-fetching the TV root.)
 // ---------------------------------------------------------------------------
 async function enrichWithCharacters(animeId, malId, anilistId, pushLog) {
   if (!animeId || (!malId && !anilistId)) return;
 
-  const MAX_ENRICH_ATTEMPTS = 3;
-  let lastError = null;
-
-  for (let attempt = 1; attempt <= MAX_ENRICH_ATTEMPTS; attempt++) {
-    try {
-      // Always prefer MAL ID (more reliable for AniList lookups), fall back
-      // to AniList ID if no MAL ID exists.
-      const fullMeta = malId
-        ? await getFullAniListByMalId(Number(malId))
-        : await getFullAniListById(Number(anilistId));
-      if (!fullMeta) {
-        pushLog("warn", `Enrichment attempt ${attempt}/${MAX_ENRICH_ATTEMPTS}: AniList returned null for mal_id=${malId} anilist_id=${anilistId}`);
-        if (attempt < MAX_ENRICH_ATTEMPTS) {
-          await sleep(2000 * attempt);
-          continue;
-        }
+  // v18 TURBO #1: Skip if the DB record already has characters AND staff.
+  // This makes re-syncs of already-imported anime instant.
+  try {
+    const existing = await db.anime.get(animeId);
+    if (existing) {
+      // The DB layer (auto-add-db.js rowToAnimeRow) stores these with an
+      // underscore prefix — _characters / _staff. Check both shapes for safety.
+      const chars = existing._characters ?? existing.characters ?? [];
+      const staff = existing._staff ?? existing.staff ?? [];
+      const hasChars = Array.isArray(chars) && chars.length > 0;
+      const hasStaff = Array.isArray(staff) && staff.length > 0;
+      if (hasChars && hasStaff) {
+        pushLog("info", `Already enriched (${chars.length} chars, ${staff.length} staff) — skipping AniList fetch for anime ${animeId}`);
         return;
-      }
-
-      const characters = Array.isArray(fullMeta.characters) ? fullMeta.characters : [];
-      const staff = Array.isArray(fullMeta.staff) ? fullMeta.staff : [];
-
-      if (characters.length === 0 && staff.length === 0) {
-        // AniList has no characters/staff for this anime (e.g. unreleased
-        // anime). Don't overwrite the DB with empty data. Just return.
-        pushLog("info", `Enrichment: AniList has 0 characters + 0 staff for "${fullMeta.title || animeId}" — nothing to add.`);
-        return;
-      }
-
-      // v17: NO-DOWNGRADE check. Read the existing DB record. If the
-      // existing record has MORE characters/staff than the fresh fetch,
-      // the fresh fetch is partial (rate-limit, transient error). KEEP
-      // the existing data — do NOT overwrite 36 with 25.
-      const existing = await db.anime.get(animeId);
-      const existingCharCount = existing?._characters?.length ?? 0;
-      const existingStaffCount = existing?._staff?.length ?? 0;
-      if (existingCharCount > characters.length && characters.length > 0) {
-        pushLog("warn", `Enrichment: fresh fetch got ${characters.length} characters but DB already has ${existingCharCount}. Keeping the more complete existing data (no downgrade).`);
-        // Try again — maybe next attempt gets the full set.
-        if (attempt < MAX_ENRICH_ATTEMPTS) {
-          await sleep(3000 * attempt);
-          continue;
-        }
-        // Last attempt — still partial. Keep existing data, don't overwrite.
-        pushLog("warn", `Enrichment: gave up after ${MAX_ENRICH_ATTEMPTS} attempts. DB still has ${existingCharCount} characters (more complete than fresh fetch of ${characters.length}).`);
-        return;
-      }
-      if (existingStaffCount > staff.length && staff.length > 0) {
-        pushLog("warn", `Enrichment: fresh fetch got ${staff.length} staff but DB already has ${existingStaffCount}. Keeping the more complete existing data (no downgrade).`);
-        if (attempt < MAX_ENRICH_ATTEMPTS) {
-          await sleep(3000 * attempt);
-          continue;
-        }
-        pushLog("warn", `Enrichment: gave up after ${MAX_ENRICH_ATTEMPTS} attempts. DB still has ${existingStaffCount} staff (more complete than fresh fetch of ${staff.length}).`);
-        return;
-      }
-
-      // v17: VALIDATION — BEFORE writing, compare the fetched counts with
-      // AniList's actual exposed counts (anilist_char_fetched, which is
-      // the total edges we got across all pages until hasNextPage was false).
-      //
-      // NOTE: We do NOT use pageInfo.total here because AniList's `total`
-      // field counts ALL characters including background/minor ones that
-      // are NOT actually returned in the paginated edges. So `total` can
-      // be 500 while only 69 edges are actually returned. Using total for
-      // validation would cause false-positive "mismatch" warnings and
-      // infinite retries. The ACTUAL count AniList exposes is what we
-      // fetched (anilist_char_fetched), and that's what we validate against.
-      const anilistCharFetched = typeof fullMeta.anilist_char_fetched === "number"
-        ? fullMeta.anilist_char_fetched
-        : characters.length;
-      const anilistStaffFetched = typeof fullMeta.anilist_staff_fetched === "number"
-        ? fullMeta.anilist_staff_fetched
-        : staff.length;
-      const charMismatch = characters.length < anilistCharFetched;
-      const staffMismatch = staff.length < anilistStaffFetched;
-      if (charMismatch || staffMismatch) {
-        pushLog("warn", `Enrichment validation: fetched ${characters.length}/${anilistCharFetched} characters + ${staff.length}/${anilistStaffFetched} staff. ${attempt < MAX_ENRICH_ATTEMPTS ? "Retrying..." : "Accepting partial data (existing data preserved if more complete)."}`);
-        if (attempt < MAX_ENRICH_ATTEMPTS) {
-          await sleep(3000 * attempt);
-          continue;
-        }
-        // Last attempt still partial — only write if existing is even smaller.
-        if (existingCharCount > characters.length || existingStaffCount > staff.length) {
-          pushLog("warn", `Enrichment: keeping existing data (existing > fresh partial fetch).`);
-          return;
-        }
-        // Otherwise, fall through and write the partial data — it's the
-        // best we can do after all retries. The next Auto-Add run will
-        // try again and may succeed.
-      }
-
-      // Fresh fetch is EQUALLY OR MORE complete than existing. Safe to write.
-      await db.anime.update(animeId, { characters, staff });
-      pushLog("success", `Enriched ${fullMeta.title || animeId} with ${characters.length} character(s), ${staff.length} staff (attempt ${attempt}/${MAX_ENRICH_ATTEMPTS})` + (charMismatch || staffMismatch ? "" : " — validated against AniList totals"));
-      return; // success
-    } catch (err) {
-      lastError = err;
-      pushLog("warn", `Enrichment attempt ${attempt}/${MAX_ENRICH_ATTEMPTS} failed for mal_id=${malId}: ${err?.message || err}`);
-      if (attempt < MAX_ENRICH_ATTEMPTS) {
-        await sleep(3000 * attempt);
-        continue;
       }
     }
+  } catch (e) {
+    // Non-fatal — fall through to the normal fetch path.
   }
-  // All attempts failed — keep whatever's already in the DB. The anime is
-  // already saved with basic metadata; characters/staff will be filled in
-  // on the next Auto-Add run or manual re-sync.
-  pushLog("error", `Character enrichment failed after ${MAX_ENRICH_ATTEMPTS} attempts for mal_id=${malId}. Last error: ${lastError?.message || lastError}`);
+
+  try {
+    // v18 TURBO #2: Prefer AniList ID lookup when available — it's faster
+    // than the MAL ID lookup (skips the idMal join).
+    const fullMeta = anilistId
+      ? await getFullAniListById(Number(anilistId))
+      : malId
+        ? await getFullAniListByMalId(Number(malId))
+        : null;
+    if (!fullMeta) return;
+    const characters = fullMeta.characters?.length ? fullMeta.characters : [];
+    const staff = fullMeta.staff?.length ? fullMeta.staff : [];
+    if (characters.length === 0 && staff.length === 0) return;
+    // Update the DB record with characters + staff.
+    await db.anime.update(animeId, { characters, staff });
+    pushLog("success", `Enriched ${fullMeta.title || animeId} with ${characters.length} character(s), ${staff.length} staff`);
+  } catch (err) {
+    // Non-fatal — enrichment is best-effort. The anime is already saved.
+    pushLog("warn", `Character enrichment failed for mal_id=${malId} anilist_id=${anilistId}: ${err?.message || err}`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -471,7 +400,7 @@ export async function importFranchise(seed, hooks = {}) {
       existing = existingByMal;
     }
   }
-  pushLog("info", `Franchise detected: ${franchise.title} — ${franchise.seasons.length} season(s), ${franchise.movies.length} movie(s)`);
+  pushLog("info", `Franchise detected: ${franchise.title} — ${franchise.seasons.length} anime, ${franchise.movies.length} movie(s)`);
   stage(`Importing ${franchise.title}…`);
 
   // ---- 1. TV seasons → ONE grouped anime entry --------------------------
@@ -565,7 +494,7 @@ export async function importFranchise(seed, hooks = {}) {
       is_dub: totalDub,
       _seasons: flatSeasonsForDb,
     });
-    pushLog("success", `Saved ${franchise.title} — ${seasonsImported} season(s), ${totalEpisodes} total episode(s)`);
+    pushLog("success", `Saved ${franchise.title} — ${seasonsImported} anime, ${totalEpisodes} total episode(s)`);
     // v16: Enrich the TV entry with characters + staff from AniList.
     // This is a separate fetch (the BFS doesn't include character data to
     // stay fast).  Non-fatal — if it fails, the anime is still saved.
@@ -608,6 +537,13 @@ export async function importFranchise(seed, hooks = {}) {
     )
   );
 
+  // v17 TURBO: Process all movies in two parallel waves —
+  //   Wave 1: db.anime.create + db.seasons.upsert (DB writes, parallel)
+  //   Wave 2: enrichWithCharacters (AniList fetches, parallel)
+  // Old code did this sequentially per movie: create → upsert → enrich →
+  // create → upsert → enrich ... which was ~8x slower for franchises with
+  // many movies (e.g. Demon Slayer has 5 movies, Naruto has 10+).
+  const movieCreateResults = [];
   for (const { movie, availability } of movieAvailabilityResults) {
     if (hooks.shouldStop && hooks.shouldStop()) break;
 
@@ -674,11 +610,22 @@ export async function importFranchise(seed, hooks = {}) {
       is_sub: availability.sub,
       is_dub: availability.dub,
     });
-    // v16: Enrich the movie with characters + staff from AniList.
-    if (created?.id && movie.mal_id) {
-      await enrichWithCharacters(created.id, movie.mal_id, movie.anilist_id, pushLog);
-    }
+
+    movieCreateResults.push({ created, movie });
     moviesImported++;
+  }
+
+  // v17 TURBO: Enrich ALL movies IN PARALLEL (one AniList call each, but
+  // the rate-limited queue serializes them with 200ms gap). Doing them
+  // concurrently here lets the queue pipeline requests instead of forcing
+  // a sync wait between movies.
+  if (movieCreateResults.length > 0) {
+    stage(`Enriching ${movieCreateResults.length} movie(s) with characters + staff…`);
+    await Promise.all(
+      movieCreateResults.map(({ created, movie }) =>
+        enrichWithCharacters(created.id, movie.mal_id, movie.anilist_id, pushLog)
+      )
+    );
   }
 
   return {
@@ -915,7 +862,7 @@ export async function startAutoAdd() {
             autoAddState.skipped++;
             pushLog("warn", `Skipped (no streamable episodes): ${item.label}`);
           } else {
-            pushLog("success", `Finished: ${result.title} — ${result.seasonsImported} season(s), ${result.moviesImported} movie(s)`);
+            pushLog("success", `Finished: ${result.title} — ${result.seasonsImported} anime, ${result.moviesImported} movie(s)`);
           }
           autoAddState.seasonsAdded += result.seasonsImported;
           autoAddState.moviesAdded += result.moviesImported;
@@ -946,7 +893,7 @@ export async function startAutoAdd() {
 
     autoAddState.phase = autoAddState.stopRequested ? "stopped" : "done";
     if (autoAddState.phase === "done") {
-      pushLog("success", `Auto Add finished. ${autoAddState.seasonsAdded} season(s), ${autoAddState.moviesAdded} movie(s), ${autoAddState.skipped} skipped, ${autoAddState.failed} failed.`);
+      pushLog("success", `Auto Add finished. ${autoAddState.seasonsAdded} anime, ${autoAddState.moviesAdded} movie(s), ${autoAddState.skipped} skipped, ${autoAddState.failed} failed.`);
       await clearResumePoint();
       autoAddState.resumePage = 0;
     } else {

@@ -286,8 +286,18 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
   const handleClearLibrary = async () => {
     if (!confirm("Delete every anime in the library? This cannot be undone.")) return;
     if (!confirm("Are you ABSOLUTELY sure? This deletes ALL imported anime and seasons.")) return;
-    await apiPost("/api/auto-add/clear-library");
-    setMessage("Library cleared.");
+    const r = await apiPost("/api/auto-add/clear-library");
+    if (r?.ok) {
+      // v17 FIX: Pull fresh state from the server so the frontend's AppData
+      // reflects the now-empty library. Without this, the frontend's stale
+      // anime list would be UPSERTed back into the DB on the next commit()
+      // call (e.g. editing settings), undoing the clear.
+      if (refreshData) await refreshData();
+      setLibraryCount(0);
+      setMessage("Library cleared.");
+    } else {
+      setMessage(r?.error || "Failed to clear library.");
+    }
   };
 
   const handleClearLogs = async () => {
@@ -306,7 +316,7 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
         const res = r.result;
         setManualMessage({
           kind: "ok",
-          text: `Added ${res.title} — ${res.seasonsImported} season(s), ${res.moviesImported} movie(s).`,
+          text: `Added ${res.title} — ${res.seasonsImported} anime, ${res.moviesImported} movie(s).`,
         });
         setManualTitle("");
         // v15 FIX: Refetch the full AppData from the server so the new anime
@@ -352,7 +362,7 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
           <h2>Auto Add Anime</h2>
           <p>
             Walks the Anikoto catalog page-by-page and imports one complete
-            franchise at a time — every TV season, sequel, prequel, movie,
+            franchise at a time — every anime, sequel, prequel, movie,
             OVA and special that MegaPlay actually streams. Uses the exact
             same importer, franchise detection, season discovery, duplicate
             prevention, episode importing, and update logic as the
@@ -456,7 +466,7 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
             {currentStage ?? phase}
           </p>
           <p className="auto-add-stats">
-            <span className="auto-add-stat-ok">{seasonsAdded} seasons</span>
+            <span className="auto-add-stat-ok">{seasonsAdded} anime</span>
             <span className="auto-add-stat-sep">·</span>
             <span className="auto-add-stat-ok">{moviesAdded} movies</span>
             <span className="auto-add-stat-sep">·</span>
@@ -495,7 +505,7 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
         <h3>Manual Add Anime</h3>
         <p className="muted">
           Type a title. Uses the same franchise importer as the auto run —
-          pulls the entire franchise (every season, sequel, prequel, movie)
+          pulls the entire franchise (every anime, sequel, prequel, movie)
           in one shot.
         </p>
         <form className="auto-add-manual-form" onSubmit={handleManualAdd}>
