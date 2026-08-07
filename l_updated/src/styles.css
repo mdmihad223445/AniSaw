@@ -2449,128 +2449,75 @@ button.site-preview { padding: 0; color: inherit; text-align: left; cursor: poin
 }
 
 /* ─── Sponsor overlay ──────────────────────────────────────────────────
-   v15: Full-screen POSTER (not a thin banner). The poster fills nearly
-   the entire viewport with a small safe margin. The SKIP button (revealed
-   after 5 s) sits in the bottom-right corner OVER the poster. Clicking
-   the poster opens the sponsor link in a new tab but does NOT dismiss —
-   the user has to click SKIP to make the poster go away.
-   Static image OR animated GIF/WebP both work (we just use <img>). */
+   Full-screen TALL (portrait, ~9:16) sponsor poster shown on every fresh
+   site open. Static image OR animated GIF/WebP both work (<img>).
+   The SKIP button is ALWAYS visible — no auto-skip, no countdown.
+   Clicking the poster opens the link. */
 .sponsor-overlay {
   position: fixed; inset: 0; z-index: 9999;
   display: flex; align-items: center; justify-content: center;
-  animation: sponsor-fade-in .25s ease-out;
+  animation: sponsor-fade-in .22s ease-out;
 }
 .sponsor-overlay.closing { animation: sponsor-fade-out .22s ease-in forwards; }
 .sponsor-overlay-backdrop {
   position: absolute; inset: 0;
-  background: rgba(0, 0, 0, .92);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: rgba(0, 0, 0, .82);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 .sponsor-overlay-card {
   position: relative; z-index: 1;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  width: 100%; height: 100%;
-  padding: 0;
+  display: flex; flex-direction: column; align-items: center; gap: 14px;
+  padding: 18px;
+  max-width: min(92vw, 460px);
   animation: sponsor-pop-in .35s cubic-bezier(.2,.9,.3,1.2);
 }
 @keyframes sponsor-fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes sponsor-fade-out { from { opacity: 1; } to { opacity: 0; } }
 @keyframes sponsor-pop-in {
-  from { transform: scale(.92); opacity: 0; }
-  to { transform: scale(1); opacity: 1; }
+  from { transform: scale(.88) translateY(20px); opacity: 0; }
+  to { transform: scale(1) translateY(0); opacity: 1; }
 }
 .sponsor-poster-btn {
-  position: relative;
   background: transparent; border: 0; padding: 0; margin: 0;
   cursor: pointer; outline: none;
-  display: flex; align-items: center; justify-content: center;
-  width: min(96vw, calc(96vh * 0.6667));  /* poster 2:3 aspect, fits viewport height */
-  height: 96vh;
-  max-height: 96vh;
-  border-radius: 6px; overflow: hidden;
-  box-shadow: 0 30px 80px rgba(0, 0, 0, .8), 0 0 0 1px rgba(255,255,255,.08);
+  border-radius: 14px; overflow: hidden;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, .65), 0 0 0 1px rgba(255,255,255,.06);
   transition: transform .18s ease, box-shadow .18s ease;
 }
 .sponsor-poster-btn:hover {
-  transform: scale(1.005);
-  box-shadow: 0 35px 90px rgba(0, 0, 0, .9), 0 0 0 1px rgba(255,255,255,.16);
+  transform: translateY(-2px) scale(1.005);
+  box-shadow: 0 28px 70px rgba(0, 0, 0, .75), 0 0 0 1px rgba(255,255,255,.12);
 }
 .sponsor-poster-btn:focus-visible {
   outline: 3px solid var(--accent, #4ade80); outline-offset: 4px;
 }
+/* Tall portrait poster (~9:16). Width is capped so it never gets wider
+   than ~440px on desktop; height is capped so it never overflows small
+   phone screens. The image keeps its natural aspect via object-fit: contain. */
 .sponsor-poster-img {
   display: block;
-  width: 100%; height: 100%;
+  width: min(86vw, 440px);
+  max-height: min(82vh, 760px);
   object-fit: cover; object-position: center;
   background: #0a0a0a;
 }
-.sponsor-poster-cta {
-  position: absolute;
-  bottom: 18px; left: 50%; transform: translateX(-50%);
-  padding: 8px 18px;
-  background: rgba(0,0,0,.7);
-  border: 1px solid rgba(255,255,255,.25);
-  border-radius: 999px;
-  color: #fff;
-  font-size: 12px; font-weight: 600;
-  letter-spacing: .03em;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  pointer-events: none;  /* let clicks go to the button itself */
-  opacity: .85;
-  transition: opacity .15s;
-}
-.sponsor-poster-btn:hover .sponsor-poster-cta { opacity: 1; }
-.sponsor-overlay-controls {
-  position: absolute;
-  right: max(20px, 2.5vw);
-  bottom: max(20px, 2.5vh);
-  z-index: 2;
-  display: flex; align-items: center; gap: 10px;
-}
 .sponsor-skip-btn {
-  background: rgba(0,0,0,.7);
-  border: 1px solid rgba(255,255,255,.35);
+  background: rgba(255,255,255,.1);
+  border: 1px solid rgba(255,255,255,.25);
   color: #fff;
-  padding: 10px 22px;
+  padding: 8px 22px;
   border-radius: 999px;
-  font-weight: 700; font-size: 13px;
-  letter-spacing: .04em;
+  font-weight: 600; font-size: 13px;
   cursor: pointer;
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  transition: background .15s, transform .15s, border-color .15s;
-  animation: sponsor-skip-in .25s ease-out;
+  transition: background .15s, transform .15s;
 }
-@keyframes sponsor-skip-in {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-.sponsor-skip-btn:hover {
-  background: rgba(255,255,255,.18);
-  border-color: rgba(255,255,255,.6);
-  transform: scale(1.05);
-}
-.sponsor-skip-countdown {
-  background: rgba(0,0,0,.6);
-  border: 1px solid rgba(255,255,255,.2);
-  color: rgba(255,255,255,.85); font-size: 12px; font-weight: 600;
-  padding: 8px 16px;
-  border-radius: 999px;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-}
+.sponsor-skip-btn:hover { background: rgba(255,255,255,.18); transform: scale(1.04); }
 @media (max-width: 600px) {
-  .sponsor-poster-btn {
-    width: 96vw;
-    height: 92vh;
-  }
-  .sponsor-overlay-controls {
-    right: 12px;
-    bottom: 12px;
-  }
-  .sponsor-skip-btn { padding: 8px 16px; font-size: 12px; }
+  .sponsor-poster-img { width: 92vw; max-height: 70vh; }
+  .sponsor-overlay-card { padding: 10px; }
 }
 
 /* ─── Premium countdown badge (profile / role badge area) ───────────── */

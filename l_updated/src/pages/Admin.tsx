@@ -1740,38 +1740,75 @@ export function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: Ap
 }
 
 // ─── Sponsor admin tab ──────────────────────────────────────────────────
-// Admin can configure full-screen sponsor banners that pop up on every site
-// open. Each sponsor has: a poster (static image OR animated gif/webp), a
-// link URL (where the user goes when they click the poster), a display
-// duration (how long the banner stays on screen — minimum 5 s), and an
-// optional active window (startAt / endAt). The SKIP button always appears
-// after 5 s; if displaySeconds > 5 the banner stays until either SKIP is
-// clicked or displaySeconds elapses.
+// Admin can configure full-screen TALL (portrait, ~9:16) sponsor posters
+// that pop up on every site open. Each sponsor has: a poster (uploaded via
+// cropper.js with a 9:16 portrait aspect, OR a direct URL — static image
+// OR animated gif/webp), a link URL (where the user goes when they click
+// the poster), and a duration window modelled after the premium-user
+// pattern: the admin picks days/hours/minutes/seconds, and we stamp
+//   grantedAt = now
+//   expiresAt = now + duration
+// Outside the [grantedAt, expiresAt] window the sponsor is not shown.
+// On edit, the admin sees "Added at" (= grantedAt) and a live "End at"
+// preview (= expiresAt). The runtime overlay NEVER auto-skips — the SKIP
+// button is always visible and the poster stays until the user clicks it.
 export function SponsorAdmin({ data, commit, setMessage }: { data: AppData; commit: (d: AppData) => void; setMessage: (v: string) => void }) {
   const sponsors = Array.isArray(data.sponsors) ? data.sponsors : [];
   const [editing, setEditing] = useState<Sponsor | null>(null);
-  const [showCreate, setShowCreate] = useState(false);
+  // Duration picker state for the "active window". Mirrors the premium
+  // user picker exactly so the UX is identical across both admin tabs.
+  const [duration, setDuration] = useState({ days: 30, hours: 0, minutes: 0, seconds: 0 });
+  // Live "now" tick so the countdown preview in the edit form updates every second.
+  const [nowTick, setNowTick] = useState(Date.now());
+
+  useEffect(() => {
+    const t = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+
   const blankDraft: Sponsor = {
     id: makeId("sponsor"),
     title: "",
     imageUrl: "",
     linkUrl: "",
-    displaySeconds: 5,
-    startAt: undefined,
-    endAt: undefined,
+    grantedAt: undefined,
+    expiresAt: undefined,
     enabled: true,
     createdAt: new Date().toISOString(),
   };
-  const [draft, setDraft] = useState<Sponsor>(blankDraft);
+
+  // Apply the duration picker to the sponsor being saved. Mirrors the
+  // premium-user applyRoleChange logic:
+  //  - New sponsor (no grantedAt yet): stamp grantedAt = now, expiresAt = now + duration.
+  //  - Existing sponsor whose duration inputs still equal the remaining
+  //    time: keep the existing timestamps (so saving without touching the
+  //    picker doesn't silently reset the window).
+  //  - Existing sponsor whose duration inputs were edited: re-stamp
+  //    grantedAt = now, expiresAt = now + new duration.
+  const applyWindow = (sponsor: Sponsor, dur: { days: number; hours: number; minutes: number; seconds: number }, prev: Sponsor | null): Sponsor => {
+    const wasActive = !!(prev?.grantedAt && prev?.expiresAt);
+    const durAllZero = !dur.days && !dur.hours && !dur.minutes && !dur.seconds;
+    if (wasActive && durAllZero) {
+      // Preserve existing window.
+      return { ...sponsor, grantedAt: prev!.grantedAt, expiresAt: prev!.expiresAt };
+    }
+    if (durAllZero) {
+      // No duration picked and no existing window: leave undefined (always active).
+      return { ...sponsor, grantedAt: undefined, expiresAt: undefined };
+    }
+    return {
+      ...sponsor,
+      grantedAt: prev?.grantedAt || new Date().toISOString(),
+      expiresAt: computePremiumExpiry(dur.days, dur.hours, dur.minutes, dur.seconds),
+    };
+  };
 
   const saveDraft = () => {
     if (!editing) return;
-    if (!editing.imageUrl?.trim()) { setMessage("Sponsor poster image URL is required."); return; }
+    if (!editing.imageUrl?.trim()) { setMessage("Sponsor poster image is required."); return; }
     if (!editing.linkUrl?.trim()) { setMessage("Sponsor link URL is required."); return; }
-    const cleaned: Sponsor = {
-      ...editing,
-      displaySeconds: Math.max(5, Number(editing.displaySeconds) || 5),
-    };
+    const prev = sponsors.find((s) => s.id === editing.id) || null;
+    const cleaned = applyWindow(editing, duration, prev);
     const exists = sponsors.some((s) => s.id === cleaned.id);
     const nextSponsors = exists
       ? sponsors.map((s) => (s.id === cleaned.id ? cleaned : s))
@@ -1783,9 +1820,9 @@ export function SponsorAdmin({ data, commit, setMessage }: { data: AppData; comm
 
   const addNew = () => {
     const fresh = { ...blankDraft, id: makeId("sponsor"), createdAt: new Date().toISOString() };
-    setDraft(fresh);
     setEditing(fresh);
-    setShowCreate(false);
+    // Default new sponsors to 30 days (matches the premium-user default).
+    setDuration({ days: 30, hours: 0, minutes: 0, seconds: 0 });
   };
 
   const deleteSponsor = (sponsor: Sponsor) => {
@@ -1799,27 +1836,48 @@ export function SponsorAdmin({ data, commit, setMessage }: { data: AppData; comm
     commit({ ...data, sponsors: sponsors.map((s) => (s.id === sponsor.id ? updated : s)) });
   };
 
-  // File upload handler — reads the selected image as a data URL so it can
-  // be embedded directly in the sponsor config. Works for static images
-  // (PNG/JPG/WebP) AND animated images (GIF / animated WebP) because we just
-  // store the file bytes verbatim.
-  const onFile = (file: File | undefined) => {
-    if (!file || !editing) return;
-    if (!/^image\//.test(file.type)) { setMessage("Please select an image file (PNG, JPG, WebP, or GIF)."); return; }
-    if (file.size > 8 * 1024 * 1024) { setMessage("Image is too large. Maximum 8MB."); return; }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || "");
-      setEditing({ ...editing, imageUrl: result });
-    };
-    reader.readAsDataURL(file);
+  // When the admin clicks "Edit" on an existing sponsor, pre-populate the
+  // duration picker with the *remaining* time (same UX as premium users).
+  const openEdit = (sponsor: Sponsor) => {
+    setEditing(sponsor);
+    if (sponsor.expiresAt) {
+      const remainingMs = new Date(sponsor.expiresAt).getTime() - Date.now();
+      const bd = breakdownDuration(remainingMs);
+      setDuration({ days: bd.days, hours: bd.hours, minutes: bd.minutes, seconds: bd.seconds });
+    } else {
+      setDuration({ days: 30, hours: 0, minutes: 0, seconds: 0 });
+    }
   };
+
+  // Compute the "End at" preview for the duration picker (now + duration).
+  const endAtIso = computePremiumExpiry(duration.days, duration.hours, duration.minutes, duration.seconds);
+  const endAtPreview = formatIst(endAtIso);
+  // For the edit form, if the sponsor already has an expiry and the admin
+  // didn't touch the duration inputs (all zero), show the existing expiry.
+  const editingExisting = editing?.grantedAt && editing?.expiresAt;
+  const durAllZero = !duration.days && !duration.hours && !duration.minutes && !duration.seconds;
+  const effectiveExpiry = (editingExisting && durAllZero) ? editing!.expiresAt! : endAtIso;
+  const effectivePreview = formatIst(effectiveExpiry);
+  // Live countdown for the edit form.
+  const countdownMs = (editingExisting && durAllZero)
+    ? (new Date(editing!.expiresAt!).getTime() - nowTick)
+    : (new Date(endAtIso).getTime() - nowTick);
+  const cd = breakdownDuration(countdownMs);
+
+  const DurationPicker = ({ value, onChange }: { value: { days: number; hours: number; minutes: number; seconds: number }; onChange: (v: { days: number; hours: number; minutes: number; seconds: number }) => void }) => (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
+      <label className="field"><span>Days</span><input type="number" min={0} value={value.days} onChange={(e) => onChange({ ...value, days: Math.max(0, Number(e.target.value) || 0) })} /></label>
+      <label className="field"><span>Hours</span><input type="number" min={0} max={23} value={value.hours} onChange={(e) => onChange({ ...value, hours: Math.max(0, Math.min(23, Number(e.target.value) || 0)) })} /></label>
+      <label className="field"><span>Minutes</span><input type="number" min={0} max={59} value={value.minutes} onChange={(e) => onChange({ ...value, minutes: Math.max(0, Math.min(59, Number(e.target.value) || 0)) })} /></label>
+      <label className="field"><span>Seconds</span><input type="number" min={0} max={59} value={value.seconds} onChange={(e) => onChange({ ...value, seconds: Math.max(0, Math.min(59, Number(e.target.value) || 0)) })} /></label>
+    </div>
+  );
 
   return <div>
     <div className="admin-section-head">
       <div>
         <h2>Sponsor</h2>
-        <p>Full-screen sponsor banner that pops up on every site open. Upload a poster (static image or animated GIF/WebP), set a link, and choose how long it stays on screen. The SKIP button always appears after 5 seconds.</p>
+        <p>Full-screen TALL (portrait, ~9:16) sponsor poster that pops up on every fresh site open. Upload a poster via the cropper (or paste a URL — static image or animated GIF/WebP both work), set a link, and pick how long the sponsor stays active using the days / hours / minutes / seconds picker. The SKIP button is always visible — the poster does NOT auto-skip.</p>
       </div>
       <button className="btn-primary" onClick={addNew}>+ Add Sponsor</button>
     </div>
@@ -1830,21 +1888,44 @@ export function SponsorAdmin({ data, commit, setMessage }: { data: AppData; comm
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
           <label className="field"><span>Title (internal label)</span><input value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} placeholder="e.g. Summer Sale 2026" /></label>
           <label className="field"><span>Link URL (click target)</span><input value={editing.linkUrl} onChange={(e) => setEditing({ ...editing, linkUrl: e.target.value })} placeholder="https://example.com/offer" /></label>
-          <label className="field"><span>Display duration (seconds, min 5)</span><input type="number" min={5} value={editing.displaySeconds} onChange={(e) => setEditing({ ...editing, displaySeconds: Math.max(5, Number(e.target.value) || 5) })} /></label>
-          <label className="field"><span>Active from (optional, Asia/Kolkata)</span><input type="datetime-local" value={editing.startAt ? toLocalInput(editing.startAt) : ""} onChange={(e) => setEditing({ ...editing, startAt: fromLocalInput(e.target.value) })} /></label>
-          <label className="field"><span>Active until (optional, Asia/Kolkata)</span><input type="datetime-local" value={editing.endAt ? toLocalInput(editing.endAt) : ""} onChange={(e) => setEditing({ ...editing, endAt: fromLocalInput(e.target.value) })} /></label>
           <label className="field"><span>Enabled</span><select value={String(editing.enabled)} onChange={(e) => setEditing({ ...editing, enabled: e.target.value === "true" })}><option value="true">Enabled</option><option value="false">Disabled</option></select></label>
         </div>
+
+        {/* Active window — duration picker (days / hours / minutes / seconds),
+            mirroring the premium-user admin tab. Shows a live "End at" preview
+            and, when editing an existing sponsor, "Added at" (= grantedAt). */}
+        <div style={{ marginTop: 16 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6, color: "var(--accent, #4ade80)" }}>Active window (duration from now)</div>
+          <DurationPicker value={duration} onChange={setDuration} />
+          <div style={{ marginTop: 12, display: "flex", gap: 24, flexWrap: "wrap", fontSize: 13 }}>
+            {editingExisting && (
+              <span><strong style={{ color: "#d4af37" }}>Added at:</strong> {formatIst(editing!.grantedAt) || "—"}</span>
+            )}
+            <span><strong style={{ color: "#d4af37" }}>End at:</strong> {effectivePreview || "—"}</span>
+            <span style={{ fontFamily: "monospace", color: countdownMs > 0 ? "#4ade80" : "#ef4444" }}>
+              {countdownMs > 0
+                ? `⏳ ${String(cd.days).padStart(2, "0")}d ${String(cd.hours).padStart(2, "0")}h ${String(cd.minutes).padStart(2, "0")}m ${String(cd.seconds).padStart(2, "0")}s`
+                : "Expired / not yet active"}
+            </span>
+          </div>
+          <p className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+            Leave all fields at 0 to keep the existing window (when editing) or to make the sponsor always active (when creating). Saving with a non-zero duration re-stamps "Added at" to now.
+          </p>
+        </div>
+
+        {/* Poster upload — uses cropper.js with a 9:16 portrait aspect so the
+            admin can crop their image to a tall poster. Both static images
+            and animated GIFs go through the crop modal (GIFs keep animation). */}
         <div style={{ marginTop: 16, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
           <div>
-            <label className="field"><span>Poster image URL OR upload a file</span><input value={editing.imageUrl.startsWith("data:") ? "" : editing.imageUrl} onChange={(e) => setEditing({ ...editing, imageUrl: e.target.value })} placeholder="https://example.com/poster.gif" /></label>
-            <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={(e) => onFile(e.target.files?.[0])} style={{ marginTop: 8 }} />
-            {editing.imageUrl && <p className="muted" style={{ fontSize: 12, marginTop: 6 }}>{editing.imageUrl.startsWith("data:") ? "(Using uploaded image — embedded as data URL)" : "(Using URL)"}</p>}
+            <label className="field"><span>Poster image URL OR upload a file (cropper will open)</span><input value={editing.imageUrl.startsWith("data:") ? "" : editing.imageUrl} onChange={(e) => setEditing({ ...editing, imageUrl: e.target.value })} placeholder="https://example.com/poster.gif" /></label>
+            <CropUpload label="Upload & crop poster (9:16 portrait)" aspect={9 / 16} onDone={(url) => setEditing({ ...editing, imageUrl: url })} />
+            {editing.imageUrl && <p className="muted" style={{ fontSize: 12, marginTop: 6 }}>{editing.imageUrl.startsWith("data:") ? "(Using cropped / uploaded image — embedded as data URL)" : "(Using URL — not cropped)"}</p>}
           </div>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", background: "#0a0a0a", border: "1px solid #333", borderRadius: 10, minHeight: 160, padding: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", background: "#0a0a0a", border: "1px solid #333", borderRadius: 10, minHeight: 220, padding: 12 }}>
             {editing.imageUrl
-              ? <img src={editing.imageUrl} alt="Sponsor preview" style={{ maxWidth: "100%", maxHeight: 220, objectFit: "contain", borderRadius: 6 }} />
-              : <span style={{ color: "#666", fontSize: 13 }}>Poster preview</span>}
+              ? <img src={editing.imageUrl} alt="Sponsor preview" style={{ maxHeight: 360, maxWidth: "100%", aspectRatio: "9 / 16", objectFit: "cover", borderRadius: 6 }} />
+              : <span style={{ color: "#666", fontSize: 13 }}>Poster preview (9:16 portrait)</span>}
           </div>
         </div>
         <div style={{ marginTop: 12, display: "flex", gap: 8 }}>
@@ -1861,17 +1942,20 @@ export function SponsorAdmin({ data, commit, setMessage }: { data: AppData; comm
     )}
 
     {sponsors.length > 0 && (
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 16 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 16 }}>
         {sponsors.map((sponsor) => {
           const now = Date.now();
-          const startMs = sponsor.startAt ? new Date(sponsor.startAt).getTime() : -Infinity;
-          const endMs = sponsor.endAt ? new Date(sponsor.endAt).getTime() : Infinity;
+          const startMs = sponsor.grantedAt ? new Date(sponsor.grantedAt).getTime() : -Infinity;
+          const endMs = sponsor.expiresAt ? new Date(sponsor.expiresAt).getTime() : Infinity;
           const inWindow = now >= startMs && now <= endMs;
           const status = !sponsor.enabled ? "Disabled" : !inWindow ? "Scheduled" : "Active";
           const statusColor = !sponsor.enabled ? "#888" : !inWindow ? "#eab308" : "#4ade80";
+          // Live countdown for the card footer.
+          const remainingMs = sponsor.expiresAt ? (endMs - now) : Infinity;
+          const cdCard = breakdownDuration(remainingMs);
           return (
             <div key={sponsor.id} className="admin-panel" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ aspectRatio: "16 / 9", background: "#0a0a0a", borderRadius: 8, overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <div style={{ aspectRatio: "9 / 16", background: "#0a0a0a", borderRadius: 8, overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center" }}>
                 {sponsor.imageUrl
                   ? <img src={sponsor.imageUrl} alt={sponsor.title} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
                   : <span style={{ color: "#666", fontSize: 12 }}>No image</span>}
@@ -1881,13 +1965,19 @@ export function SponsorAdmin({ data, commit, setMessage }: { data: AppData; comm
                 <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 999, background: `${statusColor}22`, color: statusColor, fontWeight: 700 }}>{status}</span>
               </div>
               <div style={{ fontSize: 11, color: "#aaa", display: "flex", flexDirection: "column", gap: 2 }}>
-                <span>Duration: {sponsor.displaySeconds}s</span>
-                <span>Link: <a href={sponsor.linkUrl} target="_blank" rel="noreferrer" style={{ color: "#4ade80" }}>{sponsor.linkUrl?.slice(0, 40) || "—"}{sponsor.linkUrl && sponsor.linkUrl.length > 40 ? "…" : ""}</a></span>
-                {sponsor.startAt && <span>From: {formatIst(sponsor.startAt)}</span>}
-                {sponsor.endAt && <span>Until: {formatIst(sponsor.endAt)}</span>}
+                <span>Link: <a href={sponsor.linkUrl} target="_blank" rel="noreferrer" style={{ color: "#4ade80" }}>{sponsor.linkUrl?.slice(0, 30) || "—"}{sponsor.linkUrl && sponsor.linkUrl.length > 30 ? "…" : ""}</a></span>
+                {sponsor.grantedAt && <span><strong style={{ color: "#d4af37" }}>Added at:</strong> {formatIst(sponsor.grantedAt) || "—"}</span>}
+                {sponsor.expiresAt && <span><strong style={{ color: "#d4af37" }}>End at:</strong> {formatIst(sponsor.expiresAt) || "—"}</span>}
+                {sponsor.expiresAt && (
+                  <span style={{ fontFamily: "monospace", color: remainingMs > 0 ? "#4ade80" : "#ef4444" }}>
+                    {remainingMs > 0
+                      ? `⏳ ${String(cdCard.days).padStart(2, "0")}d ${String(cdCard.hours).padStart(2, "0")}h ${String(cdCard.minutes).padStart(2, "0")}m ${String(cdCard.seconds).padStart(2, "0")}s`
+                      : "Expired"}
+                  </span>
+                )}
               </div>
               <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
-                <button className="btn-outline" style={{ flex: 1 }} onClick={() => setEditing(sponsor)}>Edit</button>
+                <button className="btn-outline" style={{ flex: 1 }} onClick={() => openEdit(sponsor)}>Edit</button>
                 <button className="btn-outline" style={{ flex: 1 }} onClick={() => toggleEnabled(sponsor)}>{sponsor.enabled ? "Disable" : "Enable"}</button>
                 <button className="danger" onClick={() => deleteSponsor(sponsor)}>Delete</button>
               </div>
@@ -1897,37 +1987,6 @@ export function SponsorAdmin({ data, commit, setMessage }: { data: AppData; comm
       </div>
     )}
   </div>;
-}
-
-// Convert ISO timestamp <-> <input type="datetime-local"> value (Asia/Kolkata).
-// We render the value in Asia/Kolkata so the admin sees their local time.
-function toLocalInput(iso: string): string {
-  if (!iso) return "";
-  try {
-    const d = new Date(iso);
-    // Format: YYYY-MM-DDTHH:mm in Asia/Kolkata. Use Intl parts to avoid
-    // relying on the browser's own timezone.
-    const parts = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Kolkata",
-      year: "numeric", month: "2-digit", day: "2-digit",
-      hour: "2-digit", minute: "2-digit", hour12: false,
-    }).formatToParts(d);
-    const get = (t: string) => parts.find((p) => p.type === t)?.value || "";
-    return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}`;
-  } catch { return ""; }
-}
-function fromLocalInput(value: string): string | undefined {
-  if (!value) return undefined;
-  // The user typed the value in Asia/Kolkata local time. Construct a date
-  // as if it were UTC+5:30, then convert to ISO.
-  // value = "YYYY-MM-DDTHH:mm"
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value);
-  if (!m) return undefined;
-  const [, y, mo, d, h, mi] = m;
-  const fakeUtc = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi));
-  // Subtract 5h30m to get true UTC.
-  const trueUtc = fakeUtc - (5 * 60 + 30) * 60 * 1000;
-  return new Date(trueUtc).toISOString();
 }
 
 export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commit: (d: AppData) => void; currentUser: User | null }) {
@@ -1947,6 +2006,9 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
     return () => window.clearInterval(t);
   }, []);
   const [searchUser, setSearchUser] = useState("");
+  // v12.4: Cache of user devices (IP/MAC per user). Keyed by user ID.
+  // Loaded in the background when the Users tab is opened.
+  const [deviceCache, setDeviceCache] = useState<Record<string, { ip: string; mac: string }>>({});
   const [showCreate, setShowCreate] = useState(false);
   const canEditUser = (target: User) => !!currentUser && currentUser.id !== target.id && roleRank[currentUser.role] > roleRank[target.role];
   const canEditRole = (target: User) => canEditUser(target) && roleOptions.length > 0;
@@ -2019,28 +2081,17 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
   };
   const visibleUsers = data.users.filter((user) => [user.username, user.email, user.fullName ?? ""].join(" ").toLowerCase().includes(searchUser.toLowerCase()));
 
-  // v15: Fetch IP/MAC for all visible users. We re-fetch on every mount of
-  // the Users tab (the dependency is just visibleUsers IDs + a mount flag)
-  // so a freshly-logged-in user's IP/MAC appears immediately when the
-  // admin opens the tab. The "hidden-by-browser" string the server stores
-  // when the user hasn't typed their MAC is mapped to "—" so the column
-  // doesn't look broken.
-  const [deviceCache, setDeviceCache] = useState<Record<string, { ip: string; mac: string }>>({});
-  const [deviceCacheToken, setDeviceCacheToken] = useState(0); // bump to force refresh
+  // v12.4: Fetch IP/MAC for all visible users in the background.
+  // We batch the requests and only fetch once per user (cached in deviceCache).
   useEffect(() => {
+    const missing = visibleUsers.filter((u) => !deviceCache[u.id]).map((u) => u.id);
+    if (missing.length === 0) return;
     let alive = true;
-    Promise.all(visibleUsers.map(async (user) => {
-      const userId = user.id;
+    Promise.all(missing.map(async (userId) => {
       try {
         const devs = await listUserDevices(userId);
         const latest = devs[0]; // devices are sorted by last_seen_at DESC
-        const rawMac = (latest?.mac || "").trim();
-        const ip = latest?.ip && latest.ip !== "unknown" ? latest.ip : "—";
-        // "hidden-by-browser" is the placeholder the server stores when the
-        // user hasn't manually entered their MAC. Show "—" instead so the
-        // column doesn't look broken.
-        const mac = rawMac && rawMac !== "hidden-by-browser" ? rawMac : "—";
-        return { userId, ip, mac };
+        return { userId, ip: latest?.ip || "—", mac: latest?.mac || "—" };
       } catch {
         return { userId, ip: "—", mac: "—" };
       }
@@ -2053,9 +2104,7 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
       });
     });
     return () => { alive = false; };
-    // Re-run when the visible user list changes OR when the admin explicitly
-    // requests a refresh (deviceCacheToken bump).
-  }, [visibleUsers.map((u) => u.id).join(","), deviceCacheToken]);
+  }, [visibleUsers.map((u) => u.id).join(","), deviceCache === undefined]);
 
   // Reusable inline UI for the days/hours/minutes/seconds duration picker.
   // `value` / `onChange` is the {days,hours,minutes,seconds} tuple.
@@ -2100,7 +2149,6 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
         placeholder="Search by name, username, or email"
         style={{ flex: 1, minWidth: 200, padding: "10px 12px", background: "#1a1a1a", border: "1px solid #333", borderRadius: 8, color: "#fff", fontSize: 14 }}
       />
-      <button className="btn-outline" onClick={() => setDeviceCacheToken((n) => n + 1)} title="Re-fetch IP / MAC for every user">↻ Refresh IP/MAC</button>
       <button className="btn-primary" onClick={() => setShowCreate(!showCreate)}>+ Create User</button>
     </div>
 
@@ -2152,7 +2200,7 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
             <DurationPicker value={editPremium} onChange={setEditPremium} disabled={!canEditRole(editing)} />
             <div style={{ marginTop: 12, display: "flex", gap: 24, flexWrap: "wrap", fontSize: 13 }}>
               {editingExistingPremium && (
-                <span><strong style={{ color: "#d4af37" }}>Add at:</strong> {formatIst(editing!.premiumGrantedAt) || "—"}</span>
+                <span><strong style={{ color: "#d4af37" }}>Given at:</strong> {formatIst(editing!.premiumGrantedAt) || "—"}</span>
               )}
               <span><strong style={{ color: "#d4af37" }}>End at:</strong> {editEffectivePreview || "—"}</span>
               <span style={{ fontFamily: "monospace", color: editCountdownMs > 0 ? "#4ade80" : "#ef4444" }}>
@@ -2179,9 +2227,9 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
             <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>Username</th>
             <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>Email</th>
             <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>Role</th>
-            <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>Premium time</th>
-            <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }} title="The user's current public IP (auto-captured on login)">IP</th>
-            <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }} title="The user's MAC address — only shown if the user typed it in their Settings page. Browsers cannot read MAC automatically. Shows — when not provided.">MAC</th>
+            <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>Premium expiry</th>
+            <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>IP</th>
+            <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>MAC</th>
             <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600, textAlign: "right" }}>Actions</th>
           </tr>
         </thead>
@@ -2210,21 +2258,20 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
                   {/* v12.4: Keep role icons (crown, etc.) — only remove the verification icon */}
                   <RoleBadge role={user.role} verified={false} />
                 </td>
-                <td style={{ padding: "10px 8px", fontSize: 12, minWidth: 180 }}>
+                <td style={{ padding: "10px 8px", fontSize: 12 }}>
                   {isPremium ? (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                      <span style={{ color: "#d4af37" }}><strong style={{ fontWeight: 700 }}>Add at:</strong> {formatIst(user.premiumGrantedAt) || "—"}</span>
-                      <span style={{ color: "#d4af37" }}><strong style={{ fontWeight: 700 }}>End at:</strong> {formatIst(user.premiumExpiresAt)}</span>
-                      <span style={{ fontFamily: "monospace", color: expired ? "#ef4444" : "#4ade80", fontWeight: 700 }}>
-                        {expired ? "Expired — reverting" : `⏳ ${String(cd.days).padStart(2, "0")}d ${String(cd.hours).padStart(2, "0")}h ${String(cd.minutes).padStart(2, "0")}m ${String(cd.seconds).padStart(2, "0")}s`}
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                      <span style={{ color: "#d4af37" }}>Ends: {formatIst(user.premiumExpiresAt)}</span>
+                      <span style={{ fontFamily: "monospace", color: expired ? "#ef4444" : "#4ade80" }}>
+                        {expired ? "Expired — reverting" : `${String(cd.days).padStart(2, "0")}d ${String(cd.hours).padStart(2, "0")}h ${String(cd.minutes).padStart(2, "0")}m ${String(cd.seconds).padStart(2, "0")}s`}
                       </span>
                     </div>
                   ) : (
                     <span style={{ color: "#666" }}>—</span>
                   )}
                 </td>
-                <td style={{ padding: "10px 8px", fontFamily: "monospace", fontSize: 12, color: dev.ip === "—" ? "#555" : "#aaa" }}>{dev.ip === "…" ? <span style={{ color: "#555" }}>loading…</span> : dev.ip}</td>
-                <td style={{ padding: "10px 8px", fontFamily: "monospace", fontSize: 12, color: dev.mac === "—" ? "#555" : "#4ade80" }} title={dev.mac === "—" ? "User hasn't entered their MAC in Settings. Browsers cannot read MAC automatically." : "User-entered MAC"}>{dev.mac === "…" ? <span style={{ color: "#555" }}>loading…</span> : dev.mac}</td>
+                <td style={{ padding: "10px 8px", fontFamily: "monospace", fontSize: 12, color: "#aaa" }}>{dev.ip}</td>
+                <td style={{ padding: "10px 8px", fontFamily: "monospace", fontSize: 12, color: "#aaa" }}>{dev.mac}</td>
                 <td style={{ padding: "10px 8px", textAlign: "right" }}>
                   <button className="btn-outline" style={{ marginRight: 6 }} onClick={() => beginEdit(user)}>Edit</button>
                   <button className="danger" disabled={!canEditUser(user)} onClick={() => deleteUser(user)}>Delete</button>

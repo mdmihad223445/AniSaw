@@ -27,7 +27,7 @@ const legacyCollectionIds = new Set(["collection-action", "collection-classics",
 const legacyNewsIds = new Set(["news-bleach", "news-golden", "news-haikyuu"]);
 export const founderAccounts = [
   { email: "mdmihad929016@gmail.com", password: "PROGAMER@DUNIYAKAPAPA.COM", username: "Founder Mihad" },
-  { email: "shadowpeakkk929016@gmail.com", password: "shadowpeak@DUNIYAKAPAPA.COM", username: "Founder ShadowPeak" }
+  { email: "shadowpeakkk929016@gmail.com", password: "SHADOWPEAK@DUNIYAKAPAPA.COM", username: "Founder ShadowPeak" }
 ] as const;
 export const adminEmail = founderAccounts[0].email;
 export const adminPassword = founderAccounts[0].password;

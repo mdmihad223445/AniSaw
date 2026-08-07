@@ -12,9 +12,9 @@ export function Profile({ user, viewer, animes, tab, setTab, go, logout, setMess
   const ownProfile = viewer?.id === user.id;
   const savedAnime = ids.map((id) => animes.find((a) => a.id === id)).filter(Boolean) as Anime[];
 
-  // v15: Premium time info (Add at / End at / countdown) is intentionally
-  // NOT shown on the user's profile. That information lives in the admin
-  // panel only. The user just sees the role badge like every other role.
+  // NOTE: Premium "Given at" / "End at" / countdown timer are intentionally
+  // NOT shown on the user profile. They are admin-only and visible in the
+  // Admin panel's user management tab.
 
   return (
     <div className="profile-page">

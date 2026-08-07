@@ -1276,24 +1276,19 @@ export function planIdFromQuota(quotaBytes: number): string {
 }
 
 // ─── Sponsor overlay ──────────────────────────────────────────────────
-// Full-screen POSTER that pops up when a user opens the site. The poster
-// fills nearly the entire viewport (poster aspect, not a thin banner). It
-// STAYS on screen until the user clicks SKIP — there is NO auto-skip. The
-// SKIP button is hidden for the first 5 seconds (a "Skip in Ns" countdown
-// is shown in its place); after 5 seconds the SKIP button appears and the
-// user can dismiss the poster. Clicking the poster itself opens
-// `sponsor.linkUrl` in a new tab (and does NOT dismiss — the user stays on
-// the site so they can keep browsing; the poster only goes away when they
-// click SKIP). The overlay picks ONE sponsor at a time (the first enabled
-// & in-window sponsor) and only shows on a fresh site open — not on every
-// in-app navigation. We track "already shown in this page load" via a
-// sessionStorage flag so a single session doesn't get spammed, but a
-// brand-new tab / window reload will always re-trigger it.
+// Full-screen TALL (portrait, ~9:16) sponsor poster that pops up when a
+// user opens the site. The poster stays on screen until the user clicks
+// the always-visible SKIP button — there is NO auto-skip. Clicking the
+// poster itself opens `sponsor.linkUrl` in a new tab. The overlay picks
+// ONE sponsor at a time (the first enabled & in-window sponsor) and only
+// shows on a fresh site open — not on every in-app navigation. We track
+// "already shown in this page load" via a sessionStorage flag so a single
+// session doesn't get spammed, but a brand-new tab / window reload will
+// always re-trigger it.
 //
 // Static images (PNG/JPG/WebP) AND animated images (GIF / animated WebP)
 // are both supported — we just use <img> which renders both natively.
 const SPONSOR_SESSION_KEY = "anisaw:sponsor-shown";
-const SPONSOR_SKIP_DELAY_SECONDS = 5;
 
 function pickActiveSponsor(sponsors: Sponsor[]): Sponsor | null {
   if (!Array.isArray(sponsors) || sponsors.length === 0) return null;
@@ -1301,8 +1296,10 @@ function pickActiveSponsor(sponsors: Sponsor[]): Sponsor | null {
   const active = sponsors.filter((s) => {
     if (!s.enabled) return false;
     if (!s.imageUrl || !s.linkUrl) return false;
-    const startMs = s.startAt ? new Date(s.startAt).getTime() : -Infinity;
-    const endMs = s.endAt ? new Date(s.endAt).getTime() : Infinity;
+    // grantedAt / expiresAt window (mirror the premium-user pattern).
+    // Missing grantedAt = active immediately; missing expiresAt = never expires.
+    const startMs = s.grantedAt ? new Date(s.grantedAt).getTime() : -Infinity;
+    const endMs = s.expiresAt ? new Date(s.expiresAt).getTime() : Infinity;
     return now >= startMs && now <= endMs;
   });
   return active[0] ?? null;
@@ -1318,7 +1315,6 @@ export function SponsorOverlay({ sponsors }: { sponsors: Sponsor[] }) {
     } catch { /* ignore */ }
     return pickActiveSponsor(sponsors);
   });
-  const [elapsed, setElapsed] = useState(0); // seconds since overlay appeared
   const [closing, setClosing] = useState(false);
 
   // Mark "shown" the moment we decide to display, so subsequent renders /
@@ -1329,24 +1325,11 @@ export function SponsorOverlay({ sponsors }: { sponsors: Sponsor[] }) {
     }
   }, [active]);
 
-  // Tick every second so we can reveal the SKIP button after 5 s.
-  // v15: We do NOT auto-dismiss — the poster stays until the user clicks SKIP.
-  // The admin's `displaySeconds` is no longer used to auto-close; the poster
-  // just stays. (The field is kept in the admin UI for backwards compat but
-  // its only effect now is informational.)
+  // NOTE: there is NO auto-dismiss timer anymore. The poster stays on
+  // screen until the user explicitly clicks the SKIP button. This is
+  // intentional — the admin wants viewers to actually see the sponsor.
   useEffect(() => {
     if (!active) return;
-    const t = window.setInterval(() => {
-      setElapsed((prev) => prev + 1);
-    }, 1000);
-    return () => window.clearInterval(t);
-  }, [active]);
-
-  // Reset when the active sponsor changes (e.g. admin updates config while
-  // the user has the page open).
-  useEffect(() => {
-    if (!active) return;
-    setElapsed(0);
     setClosing(false);
   }, [active?.id]);
 
@@ -1369,24 +1352,11 @@ export function SponsorOverlay({ sponsors }: { sponsors: Sponsor[] }) {
 
   function handlePosterClick() {
     if (!active) return;
-    // Open the link in a new tab but DON'T close the overlay — the user
-    // can come back to this tab and click SKIP when they're ready.
     try { window.open(active.linkUrl, "_blank", "noopener,noreferrer"); } catch { /* ignore */ }
+    handleClose();
   }
 
-  // Keyboard: ESC closes the poster (acts like SKIP).
-  useEffect(() => {
-    if (!active) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") handleClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [active]);
-
   if (!active) return null;
-  const skipReady = elapsed >= SPONSOR_SKIP_DELAY_SECONDS;
-  const remainingSkip = Math.max(0, SPONSOR_SKIP_DELAY_SECONDS - elapsed);
 
   return (
     <div className={`sponsor-overlay${closing ? " closing" : ""}`} role="dialog" aria-modal="true">
@@ -1395,7 +1365,7 @@ export function SponsorOverlay({ sponsors }: { sponsors: Sponsor[] }) {
         <button
           className="sponsor-poster-btn"
           onClick={handlePosterClick}
-          aria-label={`Open ${active.title || "sponsor"} link in a new tab`}
+          aria-label={`Open ${active.title || "sponsor"} link`}
           title={active.title || "Visit our sponsor"}
         >
           <img
@@ -1404,15 +1374,10 @@ export function SponsorOverlay({ sponsors }: { sponsors: Sponsor[] }) {
             className="sponsor-poster-img"
             draggable={false}
           />
-          <span className="sponsor-poster-cta">Tap to visit →</span>
         </button>
-        <div className="sponsor-overlay-controls">
-          {skipReady ? (
-            <button className="sponsor-skip-btn" onClick={handleClose} aria-label="Skip sponsor">Skip ›</button>
-          ) : (
-            <div className="sponsor-skip-countdown">Skip in {remainingSkip}s</div>
-          )}
-        </div>
+        {/* SKIP button is always visible — no auto-skip, no countdown.
+            The user closes the poster by clicking SKIP (or the backdrop). */}
+        <button className="sponsor-skip-btn" onClick={handleClose}>Skip ›</button>
       </div>
     </div>
   );
