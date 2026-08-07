@@ -568,7 +568,7 @@ export default function App() {
 
   return (
     <>
-      <SponsorOverlay sponsors={data.sponsors || []} />
+      <SponsorOverlay sponsors={data.sponsors || []} location={page === "watch" ? "watch" : page === "home" ? "home" : "all"} />
       <Nav page={page} go={go} search={search} setSearch={setSearch} smartResults={smartResults} smartSearchOpen={smartSearchOpen} setSmartSearchOpen={setSmartSearchOpen} user={currentUser} settings={data.settings} installApp={installApp} openModal={setModal} logout={logout} />
       {message && <button key={toastId} className={/wrong|failed|fail|canceled|cancelled|locked|early|error|invalid|cannot|denied|not authenticated|not found|too many|rate limit|too large|upgrade required/i.test(message) ? "toast error" : "toast success"} onClick={() => setRawMessage("")}>{message}</button>}
       <main>

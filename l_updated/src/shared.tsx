@@ -5,6 +5,7 @@ import { QRCodeSVG } from "qrcode.react";
 import Cropper from "cropperjs";
 import "cropperjs/dist/cropper.css";
 import { cropAnimatedGif } from "./gifCrop";
+import { SpoilerPopup, pickSpoilerForLocation, getSeenOnceIds, markSeenOnce } from "./components/SpoilerPopup";
 import type { AdsConfig, Anime, AnimeCredit, ApiPermission, AppData, Episode, EpisodeSource, LanguageOption, NewsArticle, Part, Season, SiteSettings, Sponsor, User, UserRole, AuditAction, UserDevice } from "./types";
 import { getSession, gravatar, makeId, saveData, seedData, setSession, sha256, verifySession, loginPersistent, logoutPersistent, listUserDevices, getClientIp, updateDeviceMac, getDeviceFingerprint, createDefaultData } from "./storage";
 
@@ -1275,74 +1276,49 @@ export function planIdFromQuota(quotaBytes: number): string {
   return "custom";
 }
 
-// ─── Sponsor overlay ──────────────────────────────────────────────────
-// Full-screen TALL (portrait, ~9:16) sponsor poster that pops up when a
-// user opens the site. The poster stays on screen until the user clicks
-// the always-visible SKIP button — there is NO auto-skip. Clicking the
-// poster itself opens `sponsor.linkUrl` in a new tab. The overlay picks
-// ONE sponsor at a time (the first enabled & in-window sponsor) and only
-// shows on a fresh site open — not on every in-app navigation. We track
-// "already shown in this page load" via a sessionStorage flag so a single
-// session doesn't get spammed, but a brand-new tab / window reload will
-// always re-trigger it.
+// ─── Sponsor overlay (now delegates to SpoilerPopup) ───────────────────
+// v16: The SponsorOverlay component is now a thin controller that decides
+// WHICH popup to show and WHEN, then delegates the actual rendering to the
+// new SpoilerPopup component (src/components/SpoilerPopup.tsx). The
+// SpoilerPopup uses a modern modal design (dark blurred overlay, large
+// rounded white container, smooth scale-in animation) — see the spec in
+// SpoilerPopup.tsx for details.
 //
-// Static images (PNG/JPG/WebP) AND animated images (GIF / animated WebP)
-// are both supported — we just use <img> which renders both natively.
+// Display logic:
+//   * pickSpoilerForLocation() filters by enabled + time window + location.
+//   * If the popup's showOnce is true, we check localStorage for a "seen"
+//     flag — if set, we never show it again.
+//   * If showOnce is false (default), we check sessionStorage for a
+//     "shown this session" flag — same behaviour as the original overlay.
+//   * The popup shows once per fresh site open (new tab / reload), not on
+//     every in-app navigation.
 const SPONSOR_SESSION_KEY = "anisaw:sponsor-shown";
 
-function pickActiveSponsor(sponsors: Sponsor[]): Sponsor | null {
-  if (!Array.isArray(sponsors) || sponsors.length === 0) return null;
-  const now = Date.now();
-  const active = sponsors.filter((s) => {
-    if (!s.enabled) return false;
-    if (!s.imageUrl || !s.linkUrl) return false;
-    // grantedAt / expiresAt window (mirror the premium-user pattern).
-    // Missing grantedAt = active immediately; missing expiresAt = never expires.
-    const startMs = s.grantedAt ? new Date(s.grantedAt).getTime() : -Infinity;
-    const endMs = s.expiresAt ? new Date(s.expiresAt).getTime() : Infinity;
-    return now >= startMs && now <= endMs;
-  });
-  return active[0] ?? null;
-}
-
-export function SponsorOverlay({ sponsors }: { sponsors: Sponsor[] }) {
+export function SponsorOverlay({ sponsors, location = "home" }: { sponsors: Sponsor[]; location?: "home" | "watch" | "all" }) {
   const [active, setActive] = useState<Sponsor | null>(() => {
-    // Only show once per browser session (per tab focus). If the user
-    // navigates back to the home page within the same session, we don't
-    // re-trigger. But a brand-new tab / window reload always shows it.
-    try {
-      if (sessionStorage.getItem(SPONSOR_SESSION_KEY) === "1") return null;
-    } catch { /* ignore */ }
-    return pickActiveSponsor(sponsors);
+    return pickInitial(sponsors, location);
   });
   const [closing, setClosing] = useState(false);
 
-  // Mark "shown" the moment we decide to display, so subsequent renders /
-  // navigation within the same tab don't re-trigger.
+  // Mark "shown" the moment we decide to display.
   useEffect(() => {
     if (active) {
-      try { sessionStorage.setItem(SPONSOR_SESSION_KEY, "1"); } catch { /* ignore */ }
+      markShown(active);
     }
   }, [active]);
-
-  // NOTE: there is NO auto-dismiss timer anymore. The poster stays on
-  // screen until the user explicitly clicks the SKIP button. This is
-  // intentional — the admin wants viewers to actually see the sponsor.
-  useEffect(() => {
-    if (!active) return;
-    setClosing(false);
-  }, [active?.id]);
 
   // If the sponsors list changes and we're not currently showing anything,
   // re-evaluate (admin may have just added a sponsor).
   useEffect(() => {
     if (active) return;
-    try {
-      if (sessionStorage.getItem(SPONSOR_SESSION_KEY) === "1") return;
-    } catch { /* ignore */ }
-    const next = pickActiveSponsor(sponsors);
+    const next = pickInitial(sponsors, location);
     if (next) setActive(next);
-  }, [sponsors, active]);
+  }, [sponsors, location, active]);
+
+  // Reset closing state when the active sponsor changes.
+  useEffect(() => {
+    if (active) setClosing(false);
+  }, [active?.id]);
 
   function handleClose() {
     setClosing(true);
@@ -1350,35 +1326,36 @@ export function SponsorOverlay({ sponsors }: { sponsors: Sponsor[] }) {
     window.setTimeout(() => setActive(null), 220);
   }
 
-  function handlePosterClick() {
-    if (!active) return;
-    try { window.open(active.linkUrl, "_blank", "noopener,noreferrer"); } catch { /* ignore */ }
-    handleClose();
-  }
-
   if (!active) return null;
 
-  return (
-    <div className={`sponsor-overlay${closing ? " closing" : ""}`} role="dialog" aria-modal="true">
-      <div className="sponsor-overlay-backdrop" onClick={handleClose} />
-      <div className="sponsor-overlay-card">
-        <button
-          className="sponsor-poster-btn"
-          onClick={handlePosterClick}
-          aria-label={`Open ${active.title || "sponsor"} link`}
-          title={active.title || "Visit our sponsor"}
-        >
-          <img
-            src={active.imageUrl}
-            alt={active.title || "Sponsor"}
-            className="sponsor-poster-img"
-            draggable={false}
-          />
-        </button>
-        {/* SKIP button is always visible — no auto-skip, no countdown.
-            The user closes the poster by clicking SKIP (or the backdrop). */}
-        <button className="sponsor-skip-btn" onClick={handleClose}>Skip ›</button>
-      </div>
-    </div>
-  );
+  // Delegate to the modern SpoilerPopup component.
+  return <SpoilerPopup sponsor={active} onClose={handleClose} />;
+}
+
+// ── Controller helpers ────────────────────────────────────────────────────
+// These wrap the pickSpoilerForLocation / localStorage logic so the
+// SponsorOverlay component stays readable. They live here (not in
+// SpoilerPopup.tsx) because the "should we show this popup at all?"
+// decision is a controller concern, not a view concern.
+
+function pickInitial(sponsors: Sponsor[], location: "home" | "watch" | "all"): Sponsor | null {
+  const candidate = pickSpoilerForLocation(sponsors, location);
+  if (!candidate) return null;
+  // Check show-once / session flags.
+  if (candidate.showOnce) {
+    if (getSeenOnceIds().has(candidate.id)) return null;
+  } else {
+    try {
+      if (sessionStorage.getItem(SPONSOR_SESSION_KEY) === "1") return null;
+    } catch { /* ignore */ }
+  }
+  return candidate;
+}
+
+function markShown(sponsor: Sponsor) {
+  if (sponsor.showOnce) {
+    markSeenOnce(sponsor.id);
+  } else {
+    try { sessionStorage.setItem(SPONSOR_SESSION_KEY, "1"); } catch { /* ignore */ }
+  }
 }

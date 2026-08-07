@@ -281,30 +281,72 @@ export type FooterLink = {
   enabled: boolean;
 };
 
-// ─── Sponsor overlay ──────────────────────────────────────────────────
-// An admin-configured full-screen TALL (portrait) sponsor poster that pops
-// up when a user opens the site. The poster stays on screen until the user
-// clicks the always-visible SKIP button — there is NO auto-skip. Clicking
-// the poster itself opens `linkUrl` in a new tab. Static images
-// (PNG/JPG/WebP) AND animated images (GIF / animated WebP) are supported —
-// we just use <img> which renders both.
+// ─── Sponsor / Spoiler popup system ───────────────────────────────────
+// An admin-configured popup that can appear on the homepage, watch page,
+// or site-wide. This is the upgraded "Spoiler / Popup" system — every
+// popup created from the Admin Panel uses a modern modal design (dark
+// blurred overlay, large rounded white container, smooth scale-in
+// animation) defined in src/components/SpoilerPopup.tsx.
 //
-// Time management mirrors the premium-user pattern: the admin picks a
-// duration (days / hours / minutes / seconds) and we stamp
-//   grantedAt  = now (when the sponsor was made active)
-//   expiresAt  = now + duration (when the sponsor stops being active)
-// Outside the [grantedAt, expiresAt] window the sponsor is not shown.
-// When editing an existing sponsor, the admin sees "Added at" (grantedAt)
-// and the live "End at" preview (expiresAt).
+// BACKWARD COMPATIBILITY: the original Sponsor fields (id, title, imageUrl,
+// linkUrl, grantedAt, expiresAt, enabled, createdAt) are preserved so
+// existing rows in data.db keep working. The new spoiler-specific fields
+// are all OPTIONAL — old sponsors simply render with the new modal using
+// their existing imageUrl as the banner and linkUrl as the button link.
+//
+// TIME WINDOW: grantedAt / expiresAt define the active window (mirror the
+// premium-user pattern). Outside that window the popup is not shown.
+// When editing, the admin sees "Added at" (grantedAt) and "End at"
+// (expiresAt) plus a live countdown.
+//
+// DISPLAY LOCATIONS: displayLocations controls where the popup can appear.
+//   ["home"]    → only on the homepage
+//   ["watch"]   → only on the watch page
+//   ["all"]     → every page (site-wide)
+//   [] or undefined → defaults to ["home"] for backward compat
+//
+// SHOW-ONCE: when showOnce is true, after the user closes the popup once
+// we record its id in localStorage and never show it again. When false
+// (the default), the popup shows once per browser session (sessionStorage)
+// — same behaviour as the original SponsorOverlay.
+//
+// PRIORITY: higher number = shown first when multiple popups are active.
+// Auto-close: autoCloseSeconds > 0 → popup auto-dismisses after that many
+// seconds (with a visible countdown ring). 0 = no auto-close.
+export type SpoilerGuideItem = {
+  id: string;
+  icon: string;        // emoji or short text label
+  text: string;        // instruction / tip text
+};
+
 export type Sponsor = {
+  // ── Core fields (original Sponsor — kept for backward compat) ──
   id: string;
   title: string;
-  imageUrl: string;        // poster URL (static image OR animated gif/webp) — tall portrait, ~9:16
-  linkUrl: string;         // where the user goes when they click the poster
-  grantedAt?: string;      // ISO timestamp — sponsor became active at this time
-  expiresAt?: string;      // ISO timestamp — sponsor stops being active at this time
+  imageUrl: string;        // banner image (static image OR animated gif/webp)
+  linkUrl: string;         // legacy click target — used as button link if buttonLink is empty
+  grantedAt?: string;      // ISO timestamp — popup became active at this time
+  expiresAt?: string;      // ISO timestamp — popup stops being active at this time
   enabled: boolean;        // admin can disable without deleting
   createdAt: string;
+
+  // ── Spoiler / Popup upgrade fields (all optional for backward compat) ──
+  subtitle?: string;                    // secondary line under the title
+  posterUrl?: string;                   // separate poster image (in addition to banner)
+  gifUrl?: string;                      // dedicated GIF field (can also be in imageUrl)
+  videoUrl?: string;                    // mp4/webm video — plays in the popup
+  backgroundColor?: string;             // popup background color (hex / css color)
+  buttonText?: string;                  // primary CTA label (e.g. "Play Now")
+  buttonLink?: string;                  // primary CTA link (preferred over linkUrl)
+  secondaryButtonText?: string;         // optional secondary CTA label
+  secondaryButtonLink?: string;         // optional secondary CTA link
+  guideItems?: SpoilerGuideItem[];      // optional guide / tips box
+  priority?: number;                    // higher = shown first (default 1)
+  showOnce?: boolean;                   // true = localStorage flag, false = once per session
+  autoCloseSeconds?: number;            // 0 = no auto-close; >0 = auto-dismiss after N seconds
+  enableAnimation?: boolean;            // default true — fade + scale-in
+  mobileLayout?: boolean;               // toggle alt layout on mobile (default false = same layout)
+  displayLocations?: string[];          // ["home","watch","all"] — where the popup can appear
 };
 
 export type NewsArticle = {

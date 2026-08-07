@@ -2448,77 +2448,264 @@ button.site-preview { padding: 0; color: inherit; text-align: left; cursor: poin
   .auto-add-summary-row { gap: 12px; }
 }
 
-/* ─── Sponsor overlay ──────────────────────────────────────────────────
-   Full-screen TALL (portrait, ~9:16) sponsor poster shown on every fresh
-   site open. Static image OR animated GIF/WebP both work (<img>).
-   The SKIP button is ALWAYS visible — no auto-skip, no countdown.
-   Clicking the poster opens the link. */
-.sponsor-overlay {
+/* ─── Spoiler / Popup modal (modern design) ─────────────────────────────
+   v16: Replaces the old sponsor overlay. Centered modal with a dark,
+   blurred backdrop, large rounded WHITE container (900–1100px desktop,
+   95% mobile), modern multi-layer shadow, and smooth animations:
+     - backdrop fades in (opacity 0 → 1)
+     - popup scales from 0.95 → 1 with a fade
+     - close reverses both
+   Layout: title + subtitle at top, banner/poster/gif/video in the middle,
+   primary CTA button, optional guide box, optional secondary button at
+   the bottom, and a modern close button (✕) at the top-right. */
+.spoiler-root {
   position: fixed; inset: 0; z-index: 9999;
   display: flex; align-items: center; justify-content: center;
-  animation: sponsor-fade-in .22s ease-out;
+  padding: 16px;
 }
-.sponsor-overlay.closing { animation: sponsor-fade-out .22s ease-in forwards; }
-.sponsor-overlay-backdrop {
+.spoiler-root .spoiler-backdrop {
   position: absolute; inset: 0;
-  background: rgba(0, 0, 0, .82);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-}
-.sponsor-overlay-card {
-  position: relative; z-index: 1;
-  display: flex; flex-direction: column; align-items: center; gap: 14px;
-  padding: 18px;
-  max-width: min(92vw, 460px);
-  animation: sponsor-pop-in .35s cubic-bezier(.2,.9,.3,1.2);
-}
-@keyframes sponsor-fade-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes sponsor-fade-out { from { opacity: 1; } to { opacity: 0; } }
-@keyframes sponsor-pop-in {
-  from { transform: scale(.88) translateY(20px); opacity: 0; }
-  to { transform: scale(1) translateY(0); opacity: 1; }
-}
-.sponsor-poster-btn {
-  background: transparent; border: 0; padding: 0; margin: 0;
-  cursor: pointer; outline: none;
-  border-radius: 14px; overflow: hidden;
-  box-shadow: 0 22px 60px rgba(0, 0, 0, .65), 0 0 0 1px rgba(255,255,255,.06);
-  transition: transform .18s ease, box-shadow .18s ease;
-}
-.sponsor-poster-btn:hover {
-  transform: translateY(-2px) scale(1.005);
-  box-shadow: 0 28px 70px rgba(0, 0, 0, .75), 0 0 0 1px rgba(255,255,255,.12);
-}
-.sponsor-poster-btn:focus-visible {
-  outline: 3px solid var(--accent, #4ade80); outline-offset: 4px;
-}
-/* Tall portrait poster (~9:16). Width is capped so it never gets wider
-   than ~440px on desktop; height is capped so it never overflows small
-   phone screens. The image keeps its natural aspect via object-fit: contain. */
-.sponsor-poster-img {
-  display: block;
-  width: min(86vw, 440px);
-  max-height: min(82vh, 760px);
-  object-fit: cover; object-position: center;
-  background: #0a0a0a;
-}
-.sponsor-skip-btn {
-  background: rgba(255,255,255,.1);
-  border: 1px solid rgba(255,255,255,.25);
-  color: #fff;
-  padding: 8px 22px;
-  border-radius: 999px;
-  font-weight: 600; font-size: 13px;
-  cursor: pointer;
+  background: rgba(0, 0, 0, .78);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  transition: background .15s, transform .15s;
+  animation: spoiler-backdrop-in .25s ease-out;
 }
-.sponsor-skip-btn:hover { background: rgba(255,255,255,.18); transform: scale(1.04); }
-@media (max-width: 600px) {
-  .sponsor-poster-img { width: 92vw; max-height: 70vh; }
-  .sponsor-overlay-card { padding: 10px; }
+.spoiler-root.closing .spoiler-backdrop {
+  animation: spoiler-backdrop-out .2s ease-in forwards;
 }
+.spoiler-modal {
+  position: relative; z-index: 1;
+  width: min(95vw, 1000px);
+  max-height: 92vh;
+  overflow-y: auto;
+  border-radius: 22px;
+  padding: 32px 32px 28px;
+  background: #ffffff;
+  color: #1a1a1a;
+  box-shadow:
+    0 32px 80px rgba(0, 0, 0, .45),
+    0 12px 32px rgba(0, 0, 0, .25),
+    0 0 0 1px rgba(0, 0, 0, .04);
+  animation: spoiler-modal-in .32s cubic-bezier(.2, .9, .3, 1.15);
+}
+.spoiler-root.closing .spoiler-modal {
+  animation: spoiler-modal-out .2s ease-in forwards;
+}
+.spoiler-root.no-anim .spoiler-backdrop,
+.spoiler-root.no-anim .spoiler-modal { animation: none; }
+
+@keyframes spoiler-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes spoiler-backdrop-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes spoiler-modal-in {
+  from { transform: scale(.95) translateY(12px); opacity: 0; }
+  to   { transform: scale(1)   translateY(0);    opacity: 1; }
+}
+@keyframes spoiler-modal-out {
+  from { transform: scale(1)   translateY(0);    opacity: 1; }
+  to   { transform: scale(.95) translateY(8px);  opacity: 0; }
+}
+
+/* Close button (top-right) */
+.spoiler-close-btn {
+  position: absolute; top: 14px; right: 14px;
+  width: 36px; height: 36px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  border: 0;
+  background: rgba(0, 0, 0, .06);
+  color: #555;
+  cursor: pointer;
+  transition: background .15s, color .15s, transform .15s;
+  z-index: 2;
+}
+.spoiler-close-btn:hover {
+  background: rgba(0, 0, 0, .12);
+  color: #000;
+  transform: rotate(90deg);
+}
+.spoiler-close-btn:focus-visible {
+  outline: 3px solid var(--accent, #4ade80);
+  outline-offset: 2px;
+}
+/* Auto-close ring around the close button */
+.spoiler-close-ring {
+  position: absolute; top: 12px; right: 12px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Header (title + subtitle) */
+.spoiler-header {
+  text-align: center;
+  margin-bottom: 20px;
+  padding: 0 24px; /* leave room for close button */
+}
+.spoiler-title {
+  font-size: clamp(24px, 4vw, 38px);
+  font-weight: 800;
+  line-height: 1.15;
+  margin: 0 0 8px;
+  color: #111;
+  letter-spacing: -0.02em;
+  /* Title text supports colorful emoji + plain text. For multi-color
+     text the admin can use emoji directly. */
+}
+.spoiler-subtitle {
+  font-size: clamp(14px, 2vw, 17px);
+  line-height: 1.5;
+  margin: 0;
+  color: #666;
+  font-weight: 500;
+}
+
+/* Primary visual (banner / poster / gif / video) */
+.spoiler-visual-wrap {
+  position: relative;
+  width: 100%;
+  margin: 0 auto 22px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #f4f4f5;
+  aspect-ratio: 16 / 9;
+  display: flex; align-items: center; justify-content: center;
+}
+.spoiler-visual-wrap.loaded .spoiler-visual-skeleton { display: none; }
+.spoiler-visual-skeleton {
+  position: absolute; inset: 0;
+  background: linear-gradient(90deg, #f0f0f1 25%, #e6e6e8 37%, #f0f0f1 63%);
+  background-size: 400% 100%;
+  animation: spoiler-shimmer 1.4s ease infinite;
+}
+@keyframes spoiler-shimmer {
+  0%   { background-position: 100% 50%; }
+  100% { background-position: 0 50%; }
+}
+.spoiler-popup-img,
+.spoiler-popup-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  opacity: 0;
+  transition: opacity .3s ease;
+}
+.spoiler-visual-wrap.loaded .spoiler-popup-img,
+.spoiler-visual-wrap.loaded .spoiler-popup-video {
+  opacity: 1;
+}
+
+/* Guide / tips box */
+.spoiler-guide {
+  background: #f7f7f8;
+  border: 1px solid #ececef;
+  border-radius: 14px;
+  padding: 16px 18px;
+  margin: 0 0 22px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.spoiler-guide-item {
+  display: flex; align-items: flex-start; gap: 12px;
+  font-size: 14px; line-height: 1.5;
+  color: #333;
+}
+.spoiler-guide-icon {
+  flex-shrink: 0;
+  width: 28px; height: 28px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 8px;
+  background: var(--accent, #4ade80);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+}
+.spoiler-guide-text {
+  flex: 1;
+  padding-top: 4px;
+}
+
+/* Action buttons */
+.spoiler-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  max-width: 420px;
+  margin: 0 auto;
+}
+.spoiler-btn-primary {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 14px 28px;
+  border-radius: 14px;
+  border: 0;
+  background: var(--accent, #4ade80);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform .15s, box-shadow .15s, filter .15s;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, .15);
+}
+.spoiler-btn-primary:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, .22);
+  filter: brightness(1.05);
+}
+.spoiler-btn-primary:active { transform: translateY(0); }
+.spoiler-btn-primary:focus-visible {
+  outline: 3px solid var(--accent, #4ade80); outline-offset: 3px;
+}
+.spoiler-btn-secondary {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 12px 24px;
+  border-radius: 12px;
+  border: 1px solid #d4d4d8;
+  background: transparent;
+  color: #444;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .15s, border-color .15s;
+}
+.spoiler-btn-secondary:hover {
+  background: #f4f4f5;
+  border-color: #a1a1aa;
+}
+
+/* Mobile / compact layout */
+@media (max-width: 768px) {
+  .spoiler-modal {
+    width: 95vw;
+    padding: 24px 18px 20px;
+    border-radius: 18px;
+  }
+  .spoiler-header { padding: 0 20px; margin-bottom: 16px; }
+  .spoiler-title { font-size: 22px; }
+  .spoiler-subtitle { font-size: 13px; }
+  .spoiler-visual-wrap { aspect-ratio: 16 / 9; margin-bottom: 16px; }
+  .spoiler-actions { max-width: 100%; }
+  .spoiler-btn-primary { padding: 12px 20px; font-size: 15px; }
+}
+@media (max-width: 480px) {
+  .spoiler-modal { padding: 20px 14px 16px; border-radius: 16px; }
+  .spoiler-close-btn { width: 32px; height: 32px; top: 10px; right: 10px; }
+  .spoiler-close-ring { top: 8px; right: 8px; }
+  .spoiler-guide { padding: 12px 14px; }
+  .spoiler-guide-item { font-size: 13px; }
+}
+
+/* ─── Admin spoiler card (in the list) ───────────────────────────────── */
+.spoiler-card {
+  transition: transform .15s, box-shadow .15s;
+}
+.spoiler-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, .25);
+}
+
+/* Legacy sponsor overlay classes are kept for backward compat with any
+   cached HTML, but the runtime no longer renders them. The new
+   .spoiler-root / .spoiler-modal classes above are what users see. */
 
 /* ─── Premium countdown badge (profile / role badge area) ───────────── */
 .premium-countdown {
