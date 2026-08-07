@@ -373,15 +373,50 @@ export const db = {
       const genre = genresArr[0] || merged._genre || "";
       const yearInt = merged.year ? parseInt(String(merged.year), 10) || null : existing._season_year;
 
-      // v16: Support updating characters + staff columns (for enrichment).
-      const charactersJson = Array.isArray(data.characters)
+      // v17: Conditional update for characters + staff.
+      // AniList is the source of truth. NEVER overwrite a complete list
+      // with a smaller (partial) one. The old code unconditionally set
+      // characters = ? / staff = ? whenever they were passed, which meant
+      // a partial fetch (e.g. 25 chars when AniList has 36) would overwrite
+      // a previously-complete DB record (36 chars) — destroying the
+      // complete data and replacing it with the partial fetch.
+      //
+      // New rule (mirrors server/index.js commit() UPSERT):
+      //   - If incoming is empty/[] → keep existing (don't wipe data).
+      //   - If existing is empty/[] → use incoming (first time write).
+      //   - If incoming.length >= existing.length → use incoming (equally
+      //     or more complete).
+      //   - Otherwise → keep existing (incoming is partial — don't downgrade).
+      const charactersJsonRaw = Array.isArray(data.characters)
         ? JSON.stringify(data.characters)
         : undefined;
-      const staffJson = Array.isArray(data.staff)
+      const staffJsonRaw = Array.isArray(data.staff)
         ? JSON.stringify(data.staff)
         : undefined;
+      const existingCharCount = existing?._characters?.length ?? 0;
+      const existingStaffCount = existing?._staff?.length ?? 0;
+      const incomingCharCount = Array.isArray(data.characters) ? data.characters.length : 0;
+      const incomingStaffCount = Array.isArray(data.staff) ? data.staff.length : 0;
+      // Decide whether to actually write characters/staff.
+      // charactersJson === undefined → caller didn't pass characters → don't touch column.
+      // charactersJson !== undefined → caller passed characters → apply no-downgrade rule.
+      const charactersJson = charactersJsonRaw !== undefined
+        ? (incomingCharCount === 0
+            ? existing._charactersJson || "[]"  // keep existing
+            : (existingCharCount === 0 || incomingCharCount >= existingCharCount
+                ? charactersJsonRaw  // incoming is complete enough
+                : existing._charactersJson || "[]"))  // keep existing (no downgrade)
+        : undefined;
+      const staffJson = staffJsonRaw !== undefined
+        ? (incomingStaffCount === 0
+            ? existing._staffJson || "[]"
+            : (existingStaffCount === 0 || incomingStaffCount >= existingStaffCount
+                ? staffJsonRaw
+                : existing._staffJson || "[]"))
+        : undefined;
 
-      // Build dynamic SET clause — only update characters/staff if provided.
+      // Build dynamic SET clause — only update characters/staff if the
+      // no-downgrade rule allowed it.
       let setClause = `title = ?, year = ?, studio = ?, genre = ?, genres = ?,
         rating = ?, status = ?, poster = ?, banner = ?, synopsis = ?,
         seasons = ?, franchise_key = ?, parent_series_id = ?, updated_at = ?`;

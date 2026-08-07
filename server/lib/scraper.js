@@ -63,59 +63,34 @@ function sleep(ms) {
 //      1s, 2s, 4s, 8s — up to 4 retries.
 //   3. Respects `Retry-After` header when AniList sends one.
 //
-// v18 TURBO: Replaced the serial _anilistQueue with a 3-slot concurrent
-// limiter (createConcurrentLimiter). The old chain.then() pattern made
-// every Promise.all() actually run sequentially — that was the #1 reason
-// character/staff pagination for long anime took minutes instead of seconds.
-//
-// v18 also adds an in-memory response cache. When the same anime is fetched
-// multiple times (e.g. once during franchise BFS, again during character
-// enrichment), the cached response is returned instantly — no HTTP round-trip.
-// This is the #2 reason the old code was slow.
-//
 // Network failures (DNS, abort, timeout) are also retried once.
 //
-import { createConcurrentLimiter } from "./auto-add-net.js";
-
-// 3 concurrent slots — same budget as auto-add-scraper.js (kept as a
-// separate queue so the two modules don't starve each other).
-const _anilistLimit = createConcurrentLimiter(3, 0);
-const ANILIST_MAX_RETRIES = 5;
-
-// v18 TURBO: In-memory cache for AniList Media responses.
-// Key: `anilist:${anilistId}` or `mal:${malId}`
-// Value: { data, fetchedAt }
-// TTL: 10 minutes — long enough to survive a full franchise import +
-// enrichment cycle, short enough to pick up AniList edits eventually.
-const ANILIST_CACHE_TTL_MS = 10 * 60 * 1000;
-const _anilistCache = new Map();
-
-function _cacheGet(key) {
-  const entry = _anilistCache.get(key);
-  if (!entry) return null;
-  if (Date.now() - entry.fetchedAt > ANILIST_CACHE_TTL_MS) {
-    _anilistCache.delete(key);
-    return null;
-  }
-  return entry.data;
-}
-function _cacheSet(key, data) {
-  _anilistCache.set(key, { data, fetchedAt: Date.now() });
-  // Soft cap — evict oldest entries if cache grows past 500 items.
-  if (_anilistCache.size > 500) {
-    const oldest = _anilistCache.keys().next().value;
-    if (oldest) _anilistCache.delete(oldest);
-  }
-}
+let _anilistQueue = Promise.resolve();
+let _anilistLastCallAt = 0;
+// v16 TURBO: Reduced from 700ms to 500ms — faster AniList calls while
+// staying under the 90 req/min limit (500ms = 120 req/min, but the 429
+// retry logic handles any rate-limit hits gracefully).
+const ANILIST_MIN_INTERVAL_MS = 500;
+const ANILIST_MAX_RETRIES = 4;
 
 async function anilistPost(query, variables) {
-  // v18 TURBO: Route through the concurrent limiter instead of a serial
-  // promise chain. 3 slots means 3 AniList requests can be in flight at
-  // once — Promise.all() actually parallelises now.
-  return _anilistLimit(() => _anilistPostWithRetry(query, variables));
+  // Serialize through a single promise chain so concurrent callers wait
+  // their turn. This guarantees we never fire two AniList POSTs within
+  // ANILIST_MIN_INTERVAL_MS of each other.
+  const run = _anilistQueue.then(() => _anilistPostWithRetry(query, variables));
+  // Chain the next call after this one (errors don't break the chain).
+  _anilistQueue = run.catch(() => {});
+  return run;
 }
 
 async function _anilistPostWithRetry(query, variables) {
+  // Throttle: ensure at least ANILIST_MIN_INTERVAL_MS since the last call.
+  const elapsed = Date.now() - _anilistLastCallAt;
+  if (elapsed < ANILIST_MIN_INTERVAL_MS) {
+    await sleep(ANILIST_MIN_INTERVAL_MS - elapsed);
+  }
+  _anilistLastCallAt = Date.now();
+
   let lastError = null;
   for (let attempt = 0; attempt <= ANILIST_MAX_RETRIES; attempt++) {
     try {
@@ -138,12 +113,11 @@ async function _anilistPostWithRetry(query, variables) {
         const backoffMs = retryAfter > 0
           ? Math.min(retryAfter * 1000, 30000)
           : Math.min(1000 * Math.pow(2, attempt), 16000);
-        // Penalize ALL slots so concurrent requests back off too.
-        _anilistLimit.penalize(backoffMs + 200);
         if (attempt === ANILIST_MAX_RETRIES) {
           throw new Error(`AniList HTTP ${resp.status} (after ${attempt + 1} attempts)`);
         }
         await sleep(backoffMs);
+        _anilistLastCallAt = Date.now(); // reset so next iteration re-throttles
         continue;
       }
 
@@ -151,9 +125,10 @@ async function _anilistPostWithRetry(query, variables) {
       return resp.json();
     } catch (e) {
       lastError = e;
-      // Network/timeout/abort: retry with a short delay.
+      // Network/timeout/abort: retry once with a short delay.
       if (attempt < ANILIST_MAX_RETRIES) {
         await sleep(500 * Math.pow(2, attempt));
+        _anilistLastCallAt = Date.now();
         continue;
       }
     }
@@ -204,24 +179,88 @@ async function searchJikanByTitle(query, limit = 10) {
 // All AniList calls go through the rate-limited `anilistPost` defined above
 // (429 retry + 700ms throttle). Direct fetch() to AniList is forbidden.
 
+// v17: Expanded character + staff GraphQL fragment.
+// AniList exposes a rich set of fields per character/staff node. We now
+// query ALL of them so the database is a complete mirror of AniList:
+//   - name { first middle last full native alternative }
+//   - image { large medium }
+//   - description (full, NO truncation)
+//   - siteUrl, gender, age, bloodType, dateOfBirth, favourites
+//   - For staff (and voice actors, which ARE staff): dateOfDeath,
+//     yearsActive, homeTown, primaryOccupations
+//
+// NOTE: AniList's Character type does NOT have dateOfDeath, yearsActive,
+// homeTown, or primaryOccupations — those are Staff-only fields. The
+// introspection confirms:
+//   Character: id, name, image, description, gender, dateOfBirth, age,
+//              bloodType, isFavourite, siteUrl, media, favourites, modNotes
+//   Staff:     id, name, languageV2, image, description, primaryOccupations,
+//              gender, dateOfBirth, dateOfDeath, age, yearsActive, homeTown,
+//              bloodType, isFavourite, siteUrl, staffMedia, characters,
+//              characterMedia, staff, submitter, submissionStatus,
+//              submissionNotes, favourites, modNotes
+//
+// Voice actors: We query ENGLISH first (user preference). If a character
+// has no English VA, the ENGLISH query returns an empty array and we fall
+// back to a second query for JAPANESE VAs (in fetchJapaneseVoiceActorsFallback).
+// This is done at the mapping layer, not at the GraphQL layer, so we still
+// get ALL characters even if they have no English VA.
+const CHARACTER_EDGE_FIELDS = `
+  role
+  node {
+    id
+    name { first middle last full native alternative }
+    image { large medium }
+    description(asHtml: false)
+    siteUrl
+    gender
+    age
+    bloodType
+    dateOfBirth { year month day }
+    favourites
+  }
+  voiceActors(language: ENGLISH, sort: RELEVANCE) {
+    id
+    name { first middle last full native }
+    image { large }
+    language
+    description(asHtml: false)
+    siteUrl
+    gender
+    dateOfBirth { year month day }
+    dateOfDeath { year month day }
+    favourites
+    yearsActive
+    homeTown
+    primaryOccupations
+  }
+`;
+
+const STAFF_EDGE_FIELDS = `
+  role
+  node {
+    id
+    name { first middle last full native alternative }
+    image { large medium }
+    description(asHtml: false)
+    siteUrl
+    gender
+    age
+    bloodType
+    dateOfBirth { year month day }
+    dateOfDeath { year month day }
+    favourites
+    yearsActive
+    homeTown
+    primaryOccupations
+  }
+`;
+
 /** Get full anime details from AniList by MAL ID (incl. staff + characters). */
 async function getAniListByMalId(malId) {
-  // v18 TURBO: Check cache first — saves a full AniList round-trip +
-  // character/staff pagination when the same anime was fetched recently.
-  // This is the #2 speedup: the franchise BFS fetches an anime once, then
-  // enrichWithCharacters re-fetches the SAME anime seconds later. With the
-  // cache, the second call returns instantly.
-  const cacheKey = `mal:${Number(malId)}`;
-  const cached = _cacheGet(cacheKey);
-  if (cached) return cached;
-
-  // v17 FIX: AniList caps perPage at 25 for characters/staff sub-fields
-  // (NOT 50 as the docs imply — confirmed via live API test). The previous
-  // code asked for perPage:50, got 25 back, and the pagination guard
-  // (`if (length >= PER_PAGE)` where PER_PAGE=50) never triggered — so
-  // long anime like One Piece/Naruto/Bleach only ever got their first 25
-  // characters and first 25 staff. Now we ask for 25 (the real cap) and
-  // paginate using pageInfo.hasNextPage so we always get the FULL list.
+  // v17 UNLIMITED: AniList caps perPage at 50 for sub-fields, so we fetch
+  // the base media first, then paginate characters + staff separately to
+  // get ALL of them (100+ for long anime like One Piece, Naruto, etc.).
   const q = `
     query ($idMal: Int) {
       Media(idMal: $idMal, type: ANIME) {
@@ -243,13 +282,13 @@ async function getAniListByMalId(malId) {
         format
         source
         studios(isMain: true) { nodes { name } }
-        staff(page: 1, perPage: 25, sort: RELEVANCE) {
-          pageInfo { hasNextPage currentPage lastPage }
-          edges { role node { id name { full native } image { large } description siteUrl } }
+        staff(page: 1, perPage: 50, sort: RELEVANCE) {
+          pageInfo { hasNextPage total currentPage lastPage }
+          edges { ${STAFF_EDGE_FIELDS} }
         }
-        characters(page: 1, perPage: 25, sort: [ROLE, RELEVANCE, ID]) {
-          pageInfo { hasNextPage currentPage lastPage }
-          edges { role node { id name { full native } image { large } description siteUrl } voiceActors(language: JAPANESE, sort: RELEVANCE) { name { full } image { large } } }
+        characters(page: 1, perPage: 50, sort: [ROLE, RELEVANCE, ID]) {
+          pageInfo { hasNextPage total currentPage lastPage }
+          edges { ${CHARACTER_EDGE_FIELDS} }
         }
         relations {
           edges {
@@ -286,23 +325,11 @@ async function getAniListByMalId(malId) {
   // perPage at 50 for sub-fields, so we fetch pages 2, 3, ... until a
   // page returns fewer than 50 edges).  Pages are fetched in parallel.
   await paginateCharactersAndStaff(m, "idMal", malId);
-  const result = anilistToAnime(m);
-  // v18 TURBO: Cache the result so a follow-up enrichment call for the
-  // same anime doesn't re-fetch + re-paginate. Key by both anilist_id and
-  // mal_id so either lookup hits the cache.
-  if (result?.anilist_id) _cacheSet(`anilist:${result.anilist_id}`, result);
-  if (result?.mal_id) _cacheSet(`mal:${result.mal_id}`, result);
-  return result;
+  return await anilistToAnime(m);
 }
 
 /** Get full anime details from AniList by AniList ID. */
 async function getAniListById(anilistId) {
-  // v18 TURBO: Check cache first — same rationale as getAniListByMalId.
-  const cacheKey = `anilist:${Number(anilistId)}`;
-  const cached = _cacheGet(cacheKey);
-  if (cached) return cached;
-
-  // v17 FIX: perPage=25 (AniList's actual cap) + pageInfo-driven pagination.
   const q = `
     query ($id: Int) {
       Media(id: $id, type: ANIME) {
@@ -324,13 +351,13 @@ async function getAniListById(anilistId) {
         format
         source
         studios(isMain: true) { nodes { name } }
-        staff(page: 1, perPage: 25, sort: RELEVANCE) {
-          pageInfo { hasNextPage currentPage lastPage }
-          edges { role node { id name { full native } image { large } description siteUrl } }
+        staff(page: 1, perPage: 50, sort: RELEVANCE) {
+          pageInfo { hasNextPage total currentPage lastPage }
+          edges { ${STAFF_EDGE_FIELDS} }
         }
-        characters(page: 1, perPage: 25, sort: [ROLE, RELEVANCE, ID]) {
-          pageInfo { hasNextPage currentPage lastPage }
-          edges { role node { id name { full native } image { large } description siteUrl } voiceActors(language: JAPANESE, sort: RELEVANCE) { name { full } image { large } } }
+        characters(page: 1, perPage: 50, sort: [ROLE, RELEVANCE, ID]) {
+          pageInfo { hasNextPage total currentPage lastPage }
+          edges { ${CHARACTER_EDGE_FIELDS} }
         }
         relations {
           edges {
@@ -365,101 +392,151 @@ async function getAniListById(anilistId) {
   if (!m) return null;
   // v16: Paginate characters + staff to get ALL of them.
   await paginateCharactersAndStaff(m, "id", anilistId);
-  const result = anilistToAnime(m);
-  // v18 TURBO: Cache by both keys so a follow-up MAL-ID or AniList-ID
-  // lookup for the same anime hits the cache.
-  if (result?.anilist_id) _cacheSet(`anilist:${result.anilist_id}`, result);
-  if (result?.mal_id) _cacheSet(`mal:${result.mal_id}`, result);
-  return result;
+  return await anilistToAnime(m);
 }
 
-// v17 UNLIMITED: Paginate characters + staff sub-fields using pageInfo.
+// v17 UNLIMITED + ROBUST: Paginate characters + staff sub-fields.
+// AniList caps perPage at 50 for sub-objects, so to get ALL characters
+// (100+ for long anime like One Piece, Naruto, Bleach), we fetch
+// pages 2, 3, ... until pageInfo.hasNextPage is false.
 //
-// CRITICAL FIX: AniList's `characters` and `staff` sub-fields are silently
-// capped at perPage=25 (NOT 50 as the GraphQL schema suggests — confirmed
-// via live API: a request for perPage=50 returns pageInfo.perPage=25 and
-// lastPage=ceil(total/25)). The old code used perPage=50 and only paginated
-// when a page returned >=50 edges, which NEVER happened, so anime were
-// stuck with only their first 25 characters and first 25 staff.
-//
-// New strategy: use perPage=25, read pageInfo.hasNextPage + lastPage from
-// the FIRST response, then fetch the remaining pages (2..lastPage) in
-// parallel batches of 8. This guarantees we get 100% of the cast/staff
-// (e.g. One Piece's ~2500 characters, Naruto's ~500 characters).
+// FIXES vs. v16:
+//   1. Use `pageInfo.hasNextPage` (the authoritative signal from AniList)
+//      instead of "page returned < 50 edges". The old heuristic broke when
+//      a page恰好 returned exactly 50 but the next page existed, or when
+//      a transient 429 made a page return [] and the loop broke early
+//      even though more pages existed.
+//   2. On fetch error (rate limit after retries, timeout, network), RETRY
+//      the page up to 3 times with exponential backoff instead of
+//      returning [] (which falsely signaled "no more pages"). Only after
+//      all retries are exhausted do we give up on that page.
+//   3. Fetch pages SEQUENTIALLY (not in parallel batches of 5). The
+//      anilistPost queue already serializes calls, so parallel batches
+//      just added complexity without speedup. Sequential is simpler and
+//      easier to reason about.
+//   4. Expanded field selection (see CHARACTER_EDGE_FIELDS / STAFF_EDGE_FIELDS
+//      above) — full English-preferred voice actors, all character/staff
+//      metadata (gender, age, favourites, bloodType, dates, etc.).
 async function paginateCharactersAndStaff(media, idField, idValue) {
   const anilistId = media.id;
   if (!anilistId) return;
-  const PER_PAGE = 25; // AniList's actual hard cap for sub-fields
-  const MAX_PAGES = 200; // safety cap (200 × 25 = 5000 entries — covers One Piece)
-  const PARALLEL_BATCH = 8; // fetch up to 8 pages concurrently
+  const PER_PAGE = 50;
+  const MAX_PAGES = 100; // safety cap (100 × 50 = 5000 characters/staff — way more than any anime has)
+  const MAX_PAGE_RETRIES = 3;
 
-  const fetchCharPage = async (page) => {
+  // Fetch a single page of characters with retry on transient errors.
+  // Returns { edges, hasNextPage } or null if all retries exhausted.
+  const fetchCharPageWithRetry = async (page) => {
     const q = `
       query ($id: Int, $page: Int) {
         Media(id: $id, type: ANIME) {
           characters(page: $page, perPage: ${PER_PAGE}, sort: [ROLE, RELEVANCE, ID]) {
-            edges { role node { id name { full native } image { large } description siteUrl } voiceActors(language: JAPANESE, sort: RELEVANCE) { name { full } image { large } } }
+            pageInfo { hasNextPage total currentPage lastPage }
+            edges { ${CHARACTER_EDGE_FIELDS} }
           }
         }
       }`;
-    try {
-      const data = await anilistPost(q, { id: Number(anilistId), page });
-      return data?.data?.Media?.characters?.edges ?? [];
-    } catch { return []; }
+    for (let attempt = 0; attempt < MAX_PAGE_RETRIES; attempt++) {
+      try {
+        const data = await anilistPost(q, { id: Number(anilistId), page });
+        if (data?.errors?.length) {
+          // GraphQL-level error — retry with backoff
+          if (attempt < MAX_PAGE_RETRIES - 1) {
+            await sleep(1000 * Math.pow(2, attempt));
+            continue;
+          }
+          console.warn(`[scraper] char page ${page} GraphQL errors after ${MAX_PAGE_RETRIES} attempts:`, data.errors.map(e => e.message).join("; "));
+          return null;
+        }
+        const chars = data?.data?.Media?.characters;
+        return {
+          edges: chars?.edges ?? [],
+          hasNextPage: chars?.pageInfo?.hasNextPage === true,
+        };
+      } catch (err) {
+        // Network / 429 / 5xx — anilistPost already retried 4 times, but
+        // we try once more here with a longer backoff as a last resort.
+        if (attempt < MAX_PAGE_RETRIES - 1) {
+          await sleep(2000 * Math.pow(2, attempt));
+          continue;
+        }
+        console.warn(`[scraper] char page ${page} failed after ${MAX_PAGE_RETRIES} attempts:`, err?.message || err);
+        return null;
+      }
+    }
+    return null;
   };
-  const fetchStaffPage = async (page) => {
+
+  const fetchStaffPageWithRetry = async (page) => {
     const q = `
       query ($id: Int, $page: Int) {
         Media(id: $id, type: ANIME) {
           staff(page: $page, perPage: ${PER_PAGE}, sort: RELEVANCE) {
-            edges { role node { id name { full native } image { large } description siteUrl } }
+            pageInfo { hasNextPage total currentPage lastPage }
+            edges { ${STAFF_EDGE_FIELDS} }
           }
         }
       }`;
-    try {
-      const data = await anilistPost(q, { id: Number(anilistId), page });
-      return data?.data?.Media?.staff?.edges ?? [];
-    } catch { return []; }
-  };
-
-  let charEdges = media.characters?.edges ?? [];
-  let staffEdges = media.staff?.edges ?? [];
-
-  // Determine how many pages we need from pageInfo returned on page 1.
-  // (AniList returns lastPage = ceil(total/perPage).) Fall back to the
-  // "only paginate if page 1 was full" heuristic if pageInfo is missing.
-  const charLastPage = Number(media.characters?.pageInfo?.lastPage) || 0;
-  const charHasNext = Boolean(media.characters?.pageInfo?.hasNextPage);
-  const staffLastPage = Number(media.staff?.pageInfo?.lastPage) || 0;
-  const staffHasNext = Boolean(media.staff?.pageInfo?.hasNextPage);
-
-  const charNeedsPagination = charHasNext || charEdges.length >= PER_PAGE;
-  const staffNeedsPagination = staffHasNext || staffEdges.length >= PER_PAGE;
-
-  // Build the list of pages to fetch (2..lastPage), capped at MAX_PAGES.
-  const pagesForChar = charNeedsPagination
-    ? Array.from({ length: Math.max(0, Math.min(charLastPage || MAX_PAGES, MAX_PAGES) - 1) }, (_, i) => i + 2)
-    : [];
-  const pagesForStaff = staffNeedsPagination
-    ? Array.from({ length: Math.max(0, Math.min(staffLastPage || MAX_PAGES, MAX_PAGES) - 1) }, (_, i) => i + 2)
-    : [];
-
-  // Fetch pages in parallel batches of PARALLEL_BATCH.
-  const fetchInBatches = async (pages, fetcher, sink) => {
-    for (let i = 0; i < pages.length; i += PARALLEL_BATCH) {
-      const batch = pages.slice(i, i + PARALLEL_BATCH);
-      const results = await Promise.all(batch.map(fetcher));
-      for (const edges of results) {
-        if (edges.length > 0) sink.push(...edges);
+    for (let attempt = 0; attempt < MAX_PAGE_RETRIES; attempt++) {
+      try {
+        const data = await anilistPost(q, { id: Number(anilistId), page });
+        if (data?.errors?.length) {
+          if (attempt < MAX_PAGE_RETRIES - 1) {
+            await sleep(1000 * Math.pow(2, attempt));
+            continue;
+          }
+          console.warn(`[scraper] staff page ${page} GraphQL errors after ${MAX_PAGE_RETRIES} attempts:`, data.errors.map(e => e.message).join("; "));
+          return null;
+        }
+        const staff = data?.data?.Media?.staff;
+        return {
+          edges: staff?.edges ?? [],
+          hasNextPage: staff?.pageInfo?.hasNextPage === true,
+        };
+      } catch (err) {
+        if (attempt < MAX_PAGE_RETRIES - 1) {
+          await sleep(2000 * Math.pow(2, attempt));
+          continue;
+        }
+        console.warn(`[scraper] staff page ${page} failed after ${MAX_PAGE_RETRIES} attempts:`, err?.message || err);
+        return null;
       }
     }
+    return null;
   };
 
-  if (pagesForChar.length > 0) {
-    await fetchInBatches(pagesForChar, fetchCharPage, charEdges);
+  // Page 1 is already in `media` from the initial query.
+  let charEdges = media.characters?.edges ?? [];
+  let staffEdges = media.staff?.edges ?? [];
+  let charHasNext = media.characters?.pageInfo?.hasNextPage === true;
+  let staffHasNext = media.staff?.pageInfo?.hasNextPage === true;
+
+  // Paginate characters: fetch pages 2, 3, ... until hasNextPage is false
+  // OR we hit the safety cap OR a page fails after all retries.
+  for (let page = 2; page <= MAX_PAGES && charHasNext; page++) {
+    const result = await fetchCharPageWithRetry(page);
+    if (!result) {
+      // Page failed after retries — STOP, but keep what we have so far.
+      // Do NOT discard page 1's data. Log loudly so the operator knows
+      // the count may be incomplete.
+      console.warn(`[scraper] Stopping character pagination at page ${page} for anilist:${anilistId} — page failed after retries. Got ${charEdges.length} characters so far.`);
+      break;
+    }
+    charEdges = charEdges.concat(result.edges);
+    charHasNext = result.hasNextPage;
+    if (result.edges.length === 0) break; // empty page = no more data
   }
-  if (pagesForStaff.length > 0) {
-    await fetchInBatches(pagesForStaff, fetchStaffPage, staffEdges);
+
+  // Paginate staff: same logic.
+  for (let page = 2; page <= MAX_PAGES && staffHasNext; page++) {
+    const result = await fetchStaffPageWithRetry(page);
+    if (!result) {
+      console.warn(`[scraper] Stopping staff pagination at page ${page} for anilist:${anilistId} — page failed after retries. Got ${staffEdges.length} staff so far.`);
+      break;
+    }
+    staffEdges = staffEdges.concat(result.edges);
+    staffHasNext = result.hasNextPage;
+    if (result.edges.length === 0) break;
   }
 
   // Merge back into the media object.
@@ -467,6 +544,65 @@ async function paginateCharactersAndStaff(media, idField, idValue) {
   media.characters.edges = charEdges;
   if (!media.staff) media.staff = { edges: [] };
   media.staff.edges = staffEdges;
+}
+
+/**
+ * v17: Fetch a second-pass set of JAPANESE voice actors for characters
+ * that have NO English VA. AniList's `voiceActors(language: ENGLISH)` only
+ * returns English VAs — characters without an English VA get an empty
+ * voiceActors array. To still show a VA for those characters, we fetch
+ * the JAPANESE VAs in a separate query and merge them in (only for
+ * characters that have no English VA).
+ *
+ * Returns a Map<characterId, voiceActorNode> that mapCharacters can use
+ * to fill in missing VAs.
+ */
+async function fetchJapaneseVoiceActorsFallback(anilistId, characterIds) {
+  if (!anilistId || !characterIds || characterIds.length === 0) return new Map();
+  const PER_PAGE = 50;
+  const MAX_PAGES = 100;
+  const fallback = new Map();
+  // We query ALL characters again with JAPANESE VAs, then filter to those
+  // in our characterIds set. This is simpler than per-character queries
+  // and stays within AniList's rate budget.
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const q = `
+      query ($id: Int, $page: Int) {
+        Media(id: $id, type: ANIME) {
+          characters(page: $page, perPage: ${PER_PAGE}, sort: [ROLE, RELEVANCE, ID]) {
+            pageInfo { hasNextPage }
+            edges {
+              role
+              node { id }
+              voiceActors(language: JAPANESE, sort: RELEVANCE) {
+                id
+                name { first middle last full native }
+                image { large }
+                language
+                siteUrl
+              }
+            }
+          }
+        }
+      }`;
+    try {
+      const data = await anilistPost(q, { id: Number(anilistId), page });
+      if (data?.errors?.length) break;
+      const chars = data?.data?.Media?.characters;
+      if (!chars) break;
+      for (const edge of chars.edges ?? []) {
+        const cid = edge.node?.id;
+        if (!cid || !characterIds.includes(cid)) continue;
+        const va = edge.voiceActors?.[0];
+        if (va) fallback.set(cid, va);
+      }
+      if (!chars.pageInfo?.hasNextPage) break;
+    } catch (err) {
+      console.warn(`[scraper] JP VA fallback page ${page} failed:`, err?.message || err);
+      break;
+    }
+  }
+  return fallback;
 }
 
 /**
@@ -779,12 +915,13 @@ async function batchGetAniListMetadata(malIds) {
       const data = await anilistPost(query, {});
       if (data?.errors?.length) continue;
       if (data?.data) {
-        chunk.forEach((malId, idx) => {
+        for (let idx = 0; idx < chunk.length; idx++) {
+          const malId = chunk[idx];
           const m = data.data[`m${idx}`];
           if (m) {
-            result[malId] = anilistToAnime(m);
+            result[malId] = await anilistToAnime(m);
           }
-        });
+        }
       }
     } catch (e) {
       console.warn("[megaplay-scraper] batchGetAniListMetadata failed:", e.message);
@@ -820,10 +957,10 @@ async function searchAniListByTitle(query, limit = 10) {
     throw new Error(`AniList error: ${data.errors.map((e) => e.message).join("; ")}`);
   }
   const media = data?.data?.Page?.media || [];
-  return media
+  return Promise.all(media
     .filter((m) => m.idMal)
     .filter((m) => m.format === "TV" || m.format === "MOVIE" || m.format === "OVA")
-    .map(anilistToAnime);
+    .map(anilistToAnime));
 }
 
 /** Try Jikan first (better at English title matching), then AniList. */
@@ -957,36 +1094,119 @@ async function quickProbeMegaPlay(malId, language = "sub") {
 // AniList object converters
 // ---------------------------------------------------------------------------
 
-function anilistToAnime(m) {
+// v17: Map an AniList character edge to the website's AnimeCredit shape.
+// English voice actor preference: edge.voiceActors is queried with
+// language: ENGLISH. If empty (character has no English VA), the caller
+// can pass a `japaneseVaFallback` Map to fill in a Japanese VA so the
+// character still has a VA listed.
+//
+// NOTE: AniList's Character type does NOT have dateOfDeath, yearsActive,
+// homeTown, or primaryOccupations — those are Staff-only. We only set
+// these fields on the voice actor (who IS a Staff node).
+function mapCharacterEdge(edge, japaneseVaFallback) {
+  const node = edge.node || {};
+  const va = edge.voiceActors?.[0];
+  // English VA preferred; fall back to Japanese if no English VA exists.
+  const fallbackVa = japaneseVaFallback?.get(node.id);
+  const voiceActor = va || fallbackVa;
+  const alternatives = Array.isArray(node.name?.alternative)
+    ? node.name.alternative.filter(Boolean)
+    : [];
+  return {
+    id: node.id ? `anilist-character-${node.id}` : undefined,
+    anilistId: node.id ? String(node.id) : undefined,
+    name: node.name?.full || node.name?.native || "",
+    nativeName: node.name?.native || "",
+    alternativeNames: alternatives,
+    role:
+      [edge.role, voiceActor?.name?.full ? `VA: ${voiceActor.name.full}` : ""]
+        .filter(Boolean)
+        .join(" - ") || "Character",
+    image: node.image?.large || "",
+    description: stripHtml(node.description || ""),
+    siteUrl: node.siteUrl || "",
+    gender: node.gender || undefined,
+    age: node.age || undefined,
+    bloodType: node.bloodType || undefined,
+    dateOfBirth: node.dateOfBirth
+      ? `${node.dateOfBirth.year || ""}-${String(node.dateOfBirth.month || "").padStart(2, "0")}-${String(node.dateOfBirth.day || "").padStart(2, "0")}`.replace(/^--$/, "")
+      : undefined,
+    // No dateOfDeath on Character type (Staff-only field).
+    favourites: typeof node.favourites === "number" ? node.favourites : undefined,
+    // Voice actor details (English preferred, Japanese fallback).
+    // The VA is a Staff node, so it has all Staff fields.
+    voiceActorId: voiceActor?.id ? `anilist-staff-${voiceActor.id}` : undefined,
+    voiceActorAnilistId: voiceActor?.id ? String(voiceActor.id) : undefined,
+    voiceActorName: voiceActor?.name?.full || "",
+    voiceActorNativeName: voiceActor?.name?.native || "",
+    voiceActorImage: voiceActor?.image?.large || "",
+    voiceActorLanguage: voiceActor?.language
+      ? (voiceActor.language.charAt(0).toUpperCase() + voiceActor.language.slice(1).toLowerCase())
+      : (va ? "English" : fallbackVa ? "Japanese" : ""),
+    voiceActorSiteUrl: voiceActor?.siteUrl || "",
+    voiceActorGender: voiceActor?.gender || undefined,
+    voiceActorDescription: stripHtml(voiceActor?.description || ""),
+    voiceActorFavourites: typeof voiceActor?.favourites === "number" ? voiceActor.favourites : undefined,
+    voiceActorDateOfBirth: voiceActor?.dateOfBirth
+      ? `${voiceActor.dateOfBirth.year || ""}-${String(voiceActor.dateOfBirth.month || "").padStart(2, "0")}-${String(voiceActor.dateOfBirth.day || "").padStart(2, "0")}`.replace(/^--$/, "")
+      : undefined,
+    voiceActorDateOfDeath: voiceActor?.dateOfDeath
+      ? `${voiceActor.dateOfDeath.year || ""}-${String(voiceActor.dateOfDeath.month || "").padStart(2, "0")}-${String(voiceActor.dateOfDeath.day || "").padStart(2, "0")}`.replace(/^--$/, "")
+      : undefined,
+    voiceActorYearsActive: Array.isArray(voiceActor?.yearsActive) ? voiceActor.yearsActive : (voiceActor?.yearsActive ? [voiceActor.yearsActive] : []),
+    voiceActorHomeTown: voiceActor?.homeTown || undefined,
+    voiceActorPrimaryOccupations: Array.isArray(voiceActor?.primaryOccupations) ? voiceActor.primaryOccupations : [],
+  };
+}
+
+function mapStaffEdge(edge) {
+  const node = edge.node || {};
+  const alternatives = Array.isArray(node.name?.alternative)
+    ? node.name.alternative.filter(Boolean)
+    : [];
+  return {
+    id: node.id ? `anilist-staff-${node.id}` : undefined,
+    anilistId: node.id ? String(node.id) : undefined,
+    name: node.name?.full || node.name?.native || "",
+    nativeName: node.name?.native || "",
+    alternativeNames: alternatives,
+    role: edge.role || "Staff",
+    image: node.image?.large || "",
+    description: stripHtml(node.description || ""),
+    siteUrl: node.siteUrl || "",
+    gender: node.gender || undefined,
+    age: node.age || undefined,
+    bloodType: node.bloodType || undefined,
+    dateOfBirth: node.dateOfBirth
+      ? `${node.dateOfBirth.year || ""}-${String(node.dateOfBirth.month || "").padStart(2, "0")}-${String(node.dateOfBirth.day || "").padStart(2, "0")}`.replace(/^--$/, "")
+      : undefined,
+    dateOfDeath: node.dateOfDeath
+      ? `${node.dateOfDeath.year || ""}-${String(node.dateOfDeath.month || "").padStart(2, "0")}-${String(node.dateOfDeath.day || "").padStart(2, "0")}`.replace(/^--$/, "")
+      : undefined,
+    favourites: typeof node.favourites === "number" ? node.favourites : undefined,
+    yearsActive: Array.isArray(node.yearsActive) ? node.yearsActive : (node.yearsActive ? [node.yearsActive] : []),
+    homeTown: node.homeTown || undefined,
+    primaryOccupations: Array.isArray(node.primaryOccupations) ? node.primaryOccupations : [],
+  };
+}
+
+async function anilistToAnime(m) {
   const title = m.title?.english || m.title?.romaji || m.title?.native || "Unknown";
   const staffEdges = m.staff?.edges ?? [];
   const charEdges = m.characters?.edges ?? [];
 
-  const staff = staffEdges.map((edge) => ({
-    id: edge.node?.id ? `anilist-staff-${edge.node.id}` : undefined,
-    name: edge.node?.name?.full || "",
-    nativeName: edge.node?.name?.native || "",
-    role: edge.role || "Staff",
-    image: edge.node?.image?.large || "",
-    description: compactDescription(edge.node?.description),
-    siteUrl: edge.node?.siteUrl || "",
-  }));
+  // v17: English VA fallback — collect character IDs that have NO English VA,
+  // then fetch their Japanese VAs in a second pass.
+  const charIdsWithoutEnglishVa = charEdges
+    .filter((e) => !e?.voiceActors?.length)
+    .map((e) => e?.node?.id)
+    .filter(Boolean);
+  const jpVaFallback = charIdsWithoutEnglishVa.length > 0
+    ? await fetchJapaneseVoiceActorsFallback(m.id, charIdsWithoutEnglishVa)
+    : new Map();
 
-  const characters = charEdges.map((edge) => {
-    const voiceActor = edge.voiceActors?.[0];
-    return {
-      id: edge.node?.id ? `anilist-character-${edge.node.id}` : undefined,
-      name: edge.node?.name?.full || "",
-      nativeName: edge.node?.name?.native || "",
-      role:
-        [edge.role, voiceActor?.name?.full ? `VA: ${voiceActor.name.full}` : ""]
-          .filter(Boolean)
-          .join(" - ") || "Character",
-      image: edge.node?.image?.large || "",
-      description: compactDescription(edge.node?.description),
-      siteUrl: edge.node?.siteUrl || "",
-    };
-  });
+  const staff = staffEdges.map(mapStaffEdge);
+  const characters = charEdges.map((edge) => mapCharacterEdge(edge, jpVaFallback));
 
   return {
     mal_id: m.idMal || null,
@@ -1009,6 +1229,27 @@ function anilistToAnime(m) {
     studios: (m.studios?.nodes || []).map((s) => s.name),
     staff,
     characters,
+    // v17: AniList-reported total counts. NOTE: AniList's `pageInfo.total`
+    // counts ALL characters including background/minor ones that are NOT
+    // actually returned in the paginated `edges` (AniList silently filters
+    // to only "relevant" characters sorted by RELEVANCE). So `total` can
+    // be 500 while only 69 edges are actually returned across all pages.
+    //
+    // For validation purposes, the ACTUAL count of characters AniList
+    // exposes is `characters.length` (the total edges we fetched across
+    // all pages until hasNextPage was false). We store BOTH:
+    //   - anilist_char_total: the misleading pageInfo.total (for reference)
+    //   - anilist_char_fetched: the actual number of edges we got
+    // The validation logic in enrichWithCharacters uses anilist_char_fetched
+    // as the truth (since that's what AniList actually exposes).
+    anilist_char_total: typeof m.characters?.pageInfo?.total === "number"
+      ? m.characters.pageInfo.total
+      : characters.length,
+    anilist_staff_total: typeof m.staff?.pageInfo?.total === "number"
+      ? m.staff.pageInfo.total
+      : staff.length,
+    anilist_char_fetched: characters.length,
+    anilist_staff_fetched: staff.length,
     // Preserve the raw relations tree so getSeasonsByMalId() can walk the
     // PREQUEL/SEQUEL chain. Without this field, the walk function hits
     // `if (!node?.relations?.edges) return;` and exits immediately,
@@ -1075,8 +1316,14 @@ function stripHtml(text) {
     .trim();
 }
 
+// v17: compactDescription NO LONGER TRUNCATES. The old `.slice(0, 220)` was
+// silently discarding ~80% of every character/staff bio — directly violating
+// the user's "store every available field exposed by AniList" requirement.
+// We keep the function name for backwards-compat with callers that still
+// import it, but it now returns the FULL description (only HTML-stripped
+// and whitespace-collapsed for clean display).
 function compactDescription(text) {
-  return stripHtml(text).replace(/\s+/g, " ").slice(0, 220);
+  return stripHtml(text).replace(/\s+/g, " ").trim();
 }
 
 // ---------------------------------------------------------------------------
@@ -1087,34 +1334,6 @@ function parseCommand(command) {
   let cmd = String(command || "").toLowerCase().trim();
   cmd = cmd.replace(/^(add|all)\s+/, "");
   return cmd.replace(/\s+/g, " ").trim();
-}
-
-// ---------------------------------------------------------------------------
-// v18 TURBO: Cache priming + clearing
-// ---------------------------------------------------------------------------
-//
-// primeAniListCache(node) — called by auto-add.js after the franchise BFS
-// has already fetched an anime's metadata (without characters/staff). This
-// pre-populates the cache so the subsequent enrichWithCharacters() call,
-// which uses the heavier getAniListByMalId() / getAniListById() that
-// paginates characters + staff, doesn't re-fetch the BASE metadata — only
-// the character/staff pages it didn't have yet.
-//
-// Wait — actually we DON'T want to prime with the BFS node, because the
-// BFS node has NO characters/staff and we'd serve that empty record from
-// cache instead of fetching the full one. So primeAniListCache is a NO-OP
-// stub for now (kept for future use). The cache is only populated by the
-// REAL getAniListByMalId/getAniListById functions which include char/staff.
-//
-// clearAniListCache() — wipes the cache. Useful when the admin wants to
-// force a fresh re-fetch of all metadata (e.g. after AniList data changed).
-function primeAniListCache(node) {
-  // Intentionally a no-op. See comment above.
-  // The cache is populated by getAniListByMalId/getAniListById only.
-  void node;
-}
-function clearAniListCache() {
-  _anilistCache.clear();
 }
 
 export {
@@ -1130,10 +1349,6 @@ export {
   getFranchiseMoviesByMalId, // deprecated alias (filters to MOVIE only)
   batchGetAniListRelations,
   batchGetAniListMetadata,
-  // v18 TURBO: cache helpers (used by auto-add.js to prime the cache
-  // when BFS already fetched an anime, so enrichment doesn't re-fetch it)
-  primeAniListCache,
-  clearAniListCache,
   // megaplay probe
   probeMegaPlayEpisode,
   probeMegaPlayEpisodeCount,

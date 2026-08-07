@@ -135,19 +135,8 @@ export async function discoverFranchiseGraph(seedNode) {
     depth++;
   }
 
-  // v18 TURBO: Only run the (up to 5 rounds of) recoverMissingNodes if
-  // there are actually missing IDs — i.e. IDs we have an edge to but
-  // never managed to fetch (because they failed the first time, or
-  // because we hit MAX_NODES before fetching them).
-  //
-  // For a small franchise (1-3 seasons, fully fetched on first try),
-  // `allKnownIds.size === nodes.size` and recovery would be a no-op.
-  // Skipping it saves 1-5 AniList batch calls (each ~200ms) — that's
-  // the difference between "franchise discovery feels instant" and
-  // "franchise discovery takes 1-2 extra seconds for no reason".
-  if (allKnownIds.size > nodes.size) {
-    await recoverMissingNodes(nodes, allKnownIds);
-  }
+  // Second pass — recover broken chains
+  await recoverMissingNodes(nodes, allKnownIds);
 
   return nodes;
 }
