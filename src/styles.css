@@ -2440,100 +2440,18 @@ button.site-preview { padding: 0; color: inherit; text-align: left; cursor: poin
 .auto-add-log-warn    .auto-add-log-msg { color: #facc15; font-weight: 600; }
 .auto-add-log-error   .auto-add-log-msg { color: #f87171; font-weight: 700; }
 
-/* ---------- v17: Clear Library confirmation modal ---------- */
-.auto-add-modal-backdrop {
-  position: fixed; inset: 0; z-index: 9999;
-  display: flex; align-items: center; justify-content: center;
-  background: rgba(0, 0, 0, .72);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  animation: auto-add-modal-fade-in .18s ease-out;
-  padding: 20px;
-}
-.auto-add-modal-card {
-  position: relative; z-index: 1;
-  width: min(92vw, 460px);
-  background: #161616;
-  border: 1px solid #2a2a2a;
-  border-radius: 12px;
-  padding: 22px 22px 18px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, .6), 0 0 0 1px rgba(255,255,255,.04);
-  animation: auto-add-modal-pop-in .22s cubic-bezier(.2,.9,.3,1.2);
-  font-family: inherit;
-  color: #e5e5e5;
-}
-@keyframes auto-add-modal-fade-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes auto-add-modal-pop-in {
-  from { transform: scale(.94) translateY(10px); opacity: 0; }
-  to   { transform: scale(1)   translateY(0);    opacity: 1; }
-}
-.auto-add-modal-title {
-  margin: 0 0 10px;
-  font-size: 17px; font-weight: 700; color: #fff;
-}
-.auto-add-modal-text {
-  margin: 0 0 12px;
-  font-size: 13.5px; line-height: 1.55; color: #c5c5c5;
-}
-.auto-add-modal-text strong { color: #f87171; }
-.auto-add-modal-text code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  background: #0a0a0a; border: 1px solid #1f1f1f;
-  padding: 1px 6px; border-radius: 4px; font-size: 12px; color: #d4d4d4;
-}
-.auto-add-modal-bullets {
-  margin: 0 0 18px; padding-left: 18px;
-  font-size: 12.5px; line-height: 1.6; color: #a5a5a5;
-}
-.auto-add-modal-bullets li { margin-bottom: 4px; }
-.auto-add-modal-actions {
-  display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap;
-}
-.auto-add-modal-actions button {
-  min-width: 120px;
-  padding: 9px 16px;
-  border-radius: 8px;
-  font-size: 13px; font-weight: 600;
-  cursor: pointer;
-  transition: opacity .15s, transform .12s, background .15s;
-}
-.auto-add-modal-actions button:disabled {
-  opacity: .55; cursor: not-allowed;
-}
-.auto-add-modal-actions .btn-outline {
-  background: transparent;
-  border: 1px solid #3a3a3a;
-  color: #c5c5c5;
-}
-.auto-add-modal-actions .btn-outline:hover:not(:disabled) {
-  background: rgba(255,255,255,.05);
-  border-color: #4a4a4a;
-}
-.auto-add-modal-actions .danger {
-  background: #dc2626;
-  border: 1px solid #dc2626;
-  color: #fff;
-}
-.auto-add-modal-actions .danger:hover:not(:disabled) {
-  background: #b91c1c;
-  transform: translateY(-1px);
-}
-
 /* ---------- Mobile ---------- */
 @media (max-width: 720px) {
   .auto-add-toggle-row { flex-direction: column; align-items: flex-start; }
   .auto-add-big-btn { min-width: 0; width: 100%; }
   .auto-add-log-scroll { height: 280px; }
   .auto-add-summary-row { gap: 12px; }
-  .auto-add-modal-actions { flex-direction: column-reverse; }
-  .auto-add-modal-actions button { width: 100%; }
 }
 
 /* ─── Sponsor overlay ──────────────────────────────────────────────────
-   Full-screen TALL (portrait, ~9:16) sponsor poster shown on every fresh
-   site open. Static image OR animated GIF/WebP both work (<img>).
-   The SKIP button is ALWAYS visible — no auto-skip, no countdown.
-   Clicking the poster opens the link. */
+   Full-screen sponsor banner shown for ~5s on every fresh site open.
+   Static image OR animated GIF/WebP both work (we just use <img>).
+   Skip button appears after 5s. Clicking the poster opens the link. */
 .sponsor-overlay {
   position: fixed; inset: 0; z-index: 9999;
   display: flex; align-items: center; justify-content: center;
@@ -2550,7 +2468,7 @@ button.site-preview { padding: 0; color: inherit; text-align: left; cursor: poin
   position: relative; z-index: 1;
   display: flex; flex-direction: column; align-items: center; gap: 14px;
   padding: 18px;
-  max-width: min(92vw, 460px);
+  max-width: min(92vw, 720px);
   animation: sponsor-pop-in .35s cubic-bezier(.2,.9,.3,1.2);
 }
 @keyframes sponsor-fade-in { from { opacity: 0; } to { opacity: 1; } }
@@ -2573,21 +2491,26 @@ button.site-preview { padding: 0; color: inherit; text-align: left; cursor: poin
 .sponsor-poster-btn:focus-visible {
   outline: 3px solid var(--accent, #4ade80); outline-offset: 4px;
 }
-/* Tall portrait poster (~9:16). Width is capped so it never gets wider
-   than ~440px on desktop; height is capped so it never overflows small
-   phone screens. The image keeps its natural aspect via object-fit: contain. */
 .sponsor-poster-img {
-  display: block;
-  width: min(86vw, 440px);
-  max-height: min(82vh, 760px);
-  object-fit: cover; object-position: center;
-  background: #0a0a0a;
+  display: block; max-width: min(86vw, 680px);
+  max-height: min(70vh, 520px); width: auto; height: auto;
+  object-fit: contain; background: #0a0a0a;
+}
+.sponsor-progress-track {
+  width: min(86vw, 680px); height: 4px;
+  background: rgba(255,255,255,.12); border-radius: 999px; overflow: hidden;
+}
+.sponsor-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent, #4ade80), #22c55e);
+  border-radius: 999px;
+  transition: width 1s linear;
 }
 .sponsor-skip-btn {
   background: rgba(255,255,255,.1);
   border: 1px solid rgba(255,255,255,.25);
   color: #fff;
-  padding: 8px 22px;
+  padding: 8px 18px;
   border-radius: 999px;
   font-weight: 600; font-size: 13px;
   cursor: pointer;
@@ -2596,8 +2519,13 @@ button.site-preview { padding: 0; color: inherit; text-align: left; cursor: poin
   transition: background .15s, transform .15s;
 }
 .sponsor-skip-btn:hover { background: rgba(255,255,255,.18); transform: scale(1.04); }
+.sponsor-skip-countdown {
+  color: rgba(255,255,255,.55); font-size: 12px; font-weight: 500;
+  padding: 6px 14px;
+}
 @media (max-width: 600px) {
-  .sponsor-poster-img { width: 92vw; max-height: 70vh; }
+  .sponsor-poster-img { max-width: 92vw; max-height: 56vh; }
+  .sponsor-progress-track { width: 92vw; }
   .sponsor-overlay-card { padding: 10px; }
 }
 

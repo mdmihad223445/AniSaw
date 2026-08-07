@@ -149,16 +149,31 @@ export function gravatar(email: string) {
   return `https://www.gravatar.com/avatar/${hash}?d=identicon&s=160`;
 }
 
-// v17: REMOVED mergeWithCache().
-// Previously, when the server returned an empty anime list (e.g. right after
-// the user cleared the library, or after deleting the last anime), the
-// frontend would silently substitute the stale localStorage cache — making
-// deleted anime "reappear" on refresh. Worse, the next commit() would
-// UPSERT those resurrected anime back into data.db, undoing the deletion.
-//
-// data.db is now the SINGLE source of truth. The localStorage cache is
-// kept ONLY as a network-failure fallback (see the catch block in seedData)
-// — never as a substitute for a successful (but empty) server response.
+// v13: Helper — merge server data with cache so empty arrays from the server
+// never overwrite cached data the user already saw. This is the core fix for
+// "refresh shows no anime / no account".
+function mergeWithCache(server: AppData, cached: AppData | null): AppData {
+  if (!cached) return server;
+  // For every array field: if the server returned an empty array but the
+  // cache has data, keep the cache. Otherwise use the server data.
+  // This handles transient DB connection drops where the DB returns empty
+  // results while reconnecting.
+  const useCacheIfEmpty = (serverArr: any[] | undefined, cachedArr: any[] | undefined) =>
+    (serverArr && serverArr.length > 0) ? serverArr : (cachedArr && cachedArr.length > 0 ? cachedArr : (serverArr || []));
+
+  return {
+    ...server,
+    animes:      useCacheIfEmpty(server.animes,      cached.animes),
+    users:       useCacheIfEmpty(server.users,       cached.users),
+    collections: useCacheIfEmpty(server.collections, cached.collections),
+    news:        useCacheIfEmpty(server.news,        cached.news),
+    sponsors:    useCacheIfEmpty(server.sponsors,    cached.sponsors),
+    apiKeys:     useCacheIfEmpty(server.apiKeys,     cached.apiKeys),
+    adLogs:      useCacheIfEmpty(server.adLogs,      cached.adLogs),
+    auditLogs:   useCacheIfEmpty(server.auditLogs,   cached.auditLogs),
+    unlocks:     useCacheIfEmpty(server.unlocks,     cached.unlocks),
+  };
+}
 
 // v14: Fetch with retry. The local file DB is usually instant, but the
 // first request after a server start can take a few hundred ms while the
@@ -190,7 +205,7 @@ async function fetchWithRetry(url: string, opts: RequestInit = {}, retries = 3, 
 }
 
 export async function seedData(): Promise<AppData> {
-  // v17: The local file data.db is the single source of truth.  We still
+  // v14: The local file data.db is the single source of truth.  We still
   // keep a tiny localStorage cache ("anisaw:data-cache") so the page
   // renders instantly on refresh and survives a brief server hiccup —
   // but every successful /api/data call OVERWRITES the cache with what
@@ -220,31 +235,35 @@ export async function seedData(): Promise<AppData> {
         totalQuotaBytes: cfgData.totalQuotaBytes || migrated.database?.totalQuotaBytes || 5 * 1024 * 1024 * 1024
       };
 
-      // v17: CRITICAL FIX — TRUST THE SERVER.  If data.db returns an empty
-      // anime list (because the user just cleared the library, or deleted
-      // everything), we MUST show an empty list — NOT the stale cache.
-      // The cache is only used when the server is unreachable (catch block).
-      writeCache(migrated);
-      return migrated;
+      // v13: CRITICAL FIX — never let empty server data overwrite cached
+      // data. If data.db temporarily returned empty arrays (cold start,
+      // file lock, partial read), keep the cached arrays for every section.
+      const merged = mergeWithCache(migrated, cached);
+
+      writeCache(merged);
+      return merged;
     }
 
     if (response.status === 404) {
-      // DB is connected but has no data yet.  Return an EMPTY default —
-      // do NOT substitute the cache.  The user can click "Initialize
-      // Database" in admin to seed defaults to the DB explicitly.
+      // DB is connected but has no data yet. v13: DO NOT save defaults to
+      // the DB automatically — that was the old behaviour and it caused
+      // real user data to be wiped when the DB had a transient empty
+      // moment. Just return cached data (or defaults for display only).
+      if (cached?.animes?.length || cached?.users?.length) {
+        cached.database = { mode: "File", dbFileName: "data.db", tursoUrl: "", tursoToken: "", totalQuotaBytes: cfgData.totalQuotaBytes || 5 * 1024 * 1024 * 1024 };
+        return cached;
+      }
+      // No cache and no DB data — return defaults for DISPLAY ONLY.
+      // The user can click "Initialize Database" in admin to seed defaults
+      // to the DB explicitly. We do NOT call saveData() here.
       const data = await createDefaultData();
-      // v17: createDefaultData() returns starterAnime which is [].  Make
-      // sure animes is actually empty (defensive — starterAnime was
-      // changed to [] in v14 but we double-check here).
-      data.animes = [];
       data.database = { mode: "File", dbFileName: "data.db", tursoUrl: "", tursoToken: "", totalQuotaBytes: cfgData.totalQuotaBytes || 5 * 1024 * 1024 * 1024 };
       writeCache(data);
       return data;
     }
 
     // Other errors (503 DB not connecting, 500 server error, etc.):
-    // Return cached data if available, otherwise defaults.  This is the
-    // ONLY legitimate use of the cache — as a network-failure fallback.
+    // Return cached data if available, otherwise defaults.
     console.warn(`seedData: /api/data returned ${response.status}, using cache.`);
     if (cached) {
       cached.database = { mode: "File", dbFileName: "data.db", tursoUrl: "", tursoToken: "", totalQuotaBytes: cfgData.totalQuotaBytes || 5 * 1024 * 1024 * 1024 };
@@ -255,7 +274,6 @@ export async function seedData(): Promise<AppData> {
     return defaults;
   } catch (err) {
     // Network error (server down, etc.): return cached data if available.
-    // This is the ONLY legitimate use of the cache.
     console.warn("seedData: network error, using cache.", err);
     if (cached) {
       cached.database = { mode: "File", dbFileName: "data.db", tursoUrl: "", tursoToken: "", totalQuotaBytes: cfgData.totalQuotaBytes || 5 * 1024 * 1024 * 1024 };
@@ -270,11 +288,6 @@ export async function seedData(): Promise<AppData> {
 // v12.3: Cache helpers — store the last known AppData in localStorage so
 // the page renders instantly on refresh and never shows empty state during
 // a slow DB reconnect.
-// v17: The cache is now a NETWORK-FAILURE FALLBACK ONLY.  It is never used
-// to substitute a successful (but empty) server response.  clearCache()
-// is exported so admin actions like "Clear Library" can wipe the cache
-// immediately after the server confirms the clear — guaranteeing the next
-// seedData() call returns the truly empty list from data.db.
 const CACHE_KEY = "anisaw:data-cache";
 function readCache(): AppData | null {
   try {
@@ -285,9 +298,6 @@ function readCache(): AppData | null {
 }
 function writeCache(data: AppData) {
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(data)); } catch { /* quota */ }
-}
-export function clearCache() {
-  try { localStorage.removeItem(CACHE_KEY); } catch { /* ignore */ }
 }
 
 // v14: Reads the local-file DB info from the server via /api/db/config.

@@ -282,27 +282,23 @@ export type FooterLink = {
 };
 
 // ─── Sponsor overlay ──────────────────────────────────────────────────
-// An admin-configured full-screen TALL (portrait) sponsor poster that pops
-// up when a user opens the site. The poster stays on screen until the user
-// clicks the always-visible SKIP button — there is NO auto-skip. Clicking
-// the poster itself opens `linkUrl` in a new tab. Static images
-// (PNG/JPG/WebP) AND animated images (GIF / animated WebP) are supported —
-// we just use <img> which renders both.
-//
-// Time management mirrors the premium-user pattern: the admin picks a
-// duration (days / hours / minutes / seconds) and we stamp
-//   grantedAt  = now (when the sponsor was made active)
-//   expiresAt  = now + duration (when the sponsor stops being active)
-// Outside the [grantedAt, expiresAt] window the sponsor is not shown.
-// When editing an existing sponsor, the admin sees "Added at" (grantedAt)
-// and the live "End at" preview (expiresAt).
+// An admin-configured full-screen sponsor banner that pops up when a user
+// opens the site. The banner stays on screen for `displaySeconds` seconds
+// (default 5). After 5 seconds the SKIP button appears; clicking SKIP (or
+// waiting out the full duration) dismisses the banner. Clicking the poster
+// itself opens `linkUrl` in a new tab. Static images (PNG/JPG/WebP) AND
+// animated images (GIF / animated WebP) are supported — we just use <img>
+// which renders both. `startAt` / `endAt` define the active window; outside
+// that window the sponsor is not shown. They are optional (empty = always
+// active until manually disabled or deleted).
 export type Sponsor = {
   id: string;
   title: string;
-  imageUrl: string;        // poster URL (static image OR animated gif/webp) — tall portrait, ~9:16
+  imageUrl: string;        // poster URL (static image OR animated gif/webp)
   linkUrl: string;         // where the user goes when they click the poster
-  grantedAt?: string;      // ISO timestamp — sponsor became active at this time
-  expiresAt?: string;      // ISO timestamp — sponsor stops being active at this time
+  displaySeconds: number;  // how long the banner stays on screen (min 5)
+  startAt?: string;        // ISO timestamp — sponsor becomes active at this time
+  endAt?: string;          // ISO timestamp — sponsor stops being active at this time
   enabled: boolean;        // admin can disable without deleting
   createdAt: string;
 };

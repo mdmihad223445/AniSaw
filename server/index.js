@@ -305,21 +305,19 @@ async function initSchema() {
       applied_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`,
     // ─── Sponsors ───────────────────────────────────────────────────────
-    // Admin-configured full-screen TALL (portrait, ~9:16) sponsor posters.
-    // See Sponsor type in src/types.ts. The poster overlay is rendered by
-    // SponsorOverlay in App.tsx; it pops up on every fresh site open and
-    // stays on screen until the user clicks the always-visible SKIP button
-    // (there is NO auto-skip). Clicking the poster opens link_url.
-    // granted_at / expires_at define the active window (mirror the
-    // premium-user premiumGrantedAt / premiumExpiresAt pattern); outside
-    // that window the sponsor is not shown.
+    // Admin-configured full-screen sponsor banners. See Sponsor type in
+    // src/types.ts. The banner overlay is rendered by SponsorOverlay in
+    // App.tsx; it pops up on every fresh site open, displays the poster
+    // (static image OR animated gif/webp) for `display_seconds`, shows a
+    // SKIP button after 5 s, and routes clicks to `link_url`.
     `CREATE TABLE IF NOT EXISTS sponsors (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL DEFAULT '',
       image_url TEXT NOT NULL DEFAULT '',
       link_url TEXT NOT NULL DEFAULT '',
-      granted_at TEXT,
-      expires_at TEXT,
+      display_seconds INTEGER NOT NULL DEFAULT 5,
+      start_at TEXT,
+      end_at TEXT,
       enabled INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -583,8 +581,9 @@ function parseSponsorRow(r) {
     title: String(r.title || ""),
     imageUrl: String(r.image_url || ""),
     linkUrl: String(r.link_url || ""),
-    grantedAt: r.granted_at || undefined,
-    expiresAt: r.expires_at || undefined,
+    displaySeconds: Number(r.display_seconds) || 5,
+    startAt: r.start_at || undefined,
+    endAt: r.end_at || undefined,
     enabled: Boolean(r.enabled),
     createdAt: String(r.created_at || ""),
   };
@@ -844,25 +843,23 @@ async function writeToTables(client, data) {
   }
 
   // --- Sponsors ---
-  // Full-screen TALL (portrait, ~9:16) sponsor overlay posters managed
-  // from the admin "Sponsor" tab. imageUrl may be a static image
-  // (PNG/JPG/WebP) OR an animated GIF / animated WebP — the overlay just
-  // uses <img> which renders both. granted_at / expires_at mirror the
-  // premium-user window pattern; outside [granted_at, expires_at] the
-  // sponsor is not shown. The runtime overlay never auto-skips.
+  // Full-screen sponsor overlay posters managed from the admin "Sponsor" tab.
+  // imageUrl may be a static image (PNG/JPG/WebP) OR an animated GIF / animated
+  // WebP — the overlay just uses <img> which renders both. displaySeconds is
+  // clamped to a minimum of 5 (the SKIP button only appears after 5 s anyway).
   for (const id of delSponsors) batch.push({ sql: "DELETE FROM sponsors WHERE id = ?", args: [id] });
   for (const s of sponsors) {
     batch.push({
-      sql: `INSERT INTO sponsors (id, title, image_url, link_url, granted_at, expires_at, enabled, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      sql: `INSERT INTO sponsors (id, title, image_url, link_url, display_seconds, start_at, end_at, enabled, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               title=excluded.title, image_url=excluded.image_url, link_url=excluded.link_url,
-              granted_at=excluded.granted_at, expires_at=excluded.expires_at,
+              display_seconds=excluded.display_seconds, start_at=excluded.start_at, end_at=excluded.end_at,
               enabled=excluded.enabled, updated_at=excluded.updated_at`,
       args: [
         String(s.id ?? ""), String(s.title ?? ""), String(s.imageUrl ?? ""),
-        String(s.linkUrl ?? ""),
-        s.grantedAt ?? null, s.expiresAt ?? null, s.enabled ? 1 : 0,
+        String(s.linkUrl ?? ""), Math.max(5, Number(s.displaySeconds) || 5),
+        s.startAt ?? null, s.endAt ?? null, s.enabled ? 1 : 0,
         String(s.createdAt ?? now), now
       ]
     });

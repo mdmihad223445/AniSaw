@@ -332,26 +332,21 @@ CREATE INDEX IF NOT EXISTS idx_unlocks_anime  ON unlocks (anime_id);
 
 
 -- ---------------------------------------------------------------------
--- SPONSORS - admin-configured full-screen TALL (portrait, ~9:16) sponsor
--- posters (added v15). One row per sponsor. The SponsorOverlay component
--- on the frontend picks the first enabled & in-window sponsor and shows it
--- as a full-screen portrait poster. The SKIP button is ALWAYS visible —
--- there is NO auto-skip; the user closes the poster by clicking SKIP (or
--- the backdrop). image_url may be a static image (PNG/JPG/WebP) OR an
--- animated GIF / animated WebP — the overlay just uses <img> which
--- renders both.
--- granted_at / expires_at define the active window (mirror the premium-
--- user premiumGrantedAt / premiumExpiresAt pattern). Outside that window
--- the sponsor is not shown. They are optional (NULL = always active until
--- manually disabled or deleted).
+-- SPONSORS - admin-configured full-screen sponsor banners (added v15).
+-- One row per sponsor. The SponsorOverlay component on the frontend picks
+-- the first enabled & in-window sponsor and shows it as a full-screen
+-- poster for `display_seconds`. The SKIP button always appears after 5 s.
+-- image_url may be a static image (PNG/JPG/WebP) OR an animated GIF /
+-- animated WebP — the overlay just uses <img> which renders both.
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS sponsors (
   id              TEXT PRIMARY KEY,
   title           TEXT NOT NULL DEFAULT '',
   image_url       TEXT NOT NULL DEFAULT '',
   link_url        TEXT NOT NULL DEFAULT '',
-  granted_at      TEXT,                          -- ISO timestamp or NULL
-  expires_at      TEXT,                          -- ISO timestamp or NULL
+  display_seconds INTEGER NOT NULL DEFAULT 5,    -- min 5; SKIP appears after 5s
+  start_at        TEXT,                          -- ISO timestamp or NULL
+  end_at          TEXT,                          -- ISO timestamp or NULL
   enabled         INTEGER NOT NULL DEFAULT 1,    -- 0/1 boolean
   created_at      TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at      TEXT NOT NULL DEFAULT (datetime('now'))

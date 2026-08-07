@@ -26,7 +26,6 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppData, User } from "../../types";
-import { clearCache } from "../../storage";
 
 // ---------------------------------------------------------------------------
 // Types — match the server-side AutoAddState shape from auto-add.js
@@ -104,14 +103,6 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
   const [manualBusy, setManualBusy] = useState<boolean>(false);
   const [manualMessage, setManualMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [autoScroll, setAutoScroll] = useState<boolean>(true);
-
-  // v17: Clear-library confirmation modal state.  Previously this used two
-  // native confirm() dialogs — the user wanted a real confirmation BUTTON.
-  // Now clicking "Clear library" opens a modal with a confirm button that
-  // must be clicked explicitly before the wipe runs.  We also track a
-  // "busy" state so the button is disabled while the request is in flight.
-  const [confirmClearOpen, setConfirmClearOpen] = useState<boolean>(false);
-  const [clearing, setClearing] = useState<boolean>(false);
 
   const logContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -292,53 +283,11 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
     setMessage("Resume point cleared.");
   };
 
-  // v17: Clicking "Clear library" now opens a confirmation modal (instead
-  // of using two native confirm() dialogs).  The actual wipe is performed
-  // by doClearLibrary(), which is only called when the user clicks the
-  // "Yes, delete everything" button inside the modal.
-  const handleClearLibrary = () => {
-    if (clearing) return;
-    setConfirmClearOpen(true);
-  };
-
-  const doClearLibrary = async () => {
-    if (clearing) return;
-    setClearing(true);
-    try {
-      const r = await apiPost("/api/auto-add/clear-library");
-      if (!r?.ok) {
-        setMessage(r?.error || "Failed to clear library.");
-        setConfirmClearOpen(false);
-        return;
-      }
-      // v17: CRITICAL — wipe the localStorage cache BEFORE refreshing.
-      // The cache used to resurrect deleted anime on the next seedData()
-      // call.  By wiping it here, the subsequent refreshData() is forced
-      // to read the true (now-empty) state from data.db.
-      clearCache();
-      // v17: Re-fetch the full AppData from the server so the React state
-      // immediately reflects the empty library.  Without this, the user
-      // would still see all the "deleted" anime on screen until the next
-      // manual page refresh, AND any commit() triggered in that window
-      // would UPSERT the stale anime list back into data.db.
-      if (refreshData) {
-        await refreshData();
-      }
-      // Update the local library-count badge too (the SSE poll will catch
-      // up shortly, but this gives instant feedback).
-      setLibraryCount(0);
-      setMessage("Library cleared — all anime removed from data.db.");
-      setConfirmClearOpen(false);
-    } catch (err: any) {
-      setMessage(err?.message || "Failed to clear library.");
-    } finally {
-      setClearing(false);
-    }
-  };
-
-  const cancelClearLibrary = () => {
-    if (clearing) return;
-    setConfirmClearOpen(false);
+  const handleClearLibrary = async () => {
+    if (!confirm("Delete every anime in the library? This cannot be undone.")) return;
+    if (!confirm("Are you ABSOLUTELY sure? This deletes ALL imported anime and seasons.")) return;
+    await apiPost("/api/auto-add/clear-library");
+    setMessage("Library cleared.");
   };
 
   const handleClearLogs = async () => {
@@ -609,58 +558,6 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
           )}
         </div>
       </div>
-
-      {/* =================== Clear Library confirmation modal ===================
-          v17: Replaces the old two-step native confirm() dialogs.  The user
-          must explicitly click the red "Yes, delete everything" button to
-          proceed; Cancel closes the modal without any DB changes. */}
-      {confirmClearOpen && (
-        <div
-          className="auto-add-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="auto-add-clear-title"
-          onClick={() => { if (!clearing) cancelClearLibrary(); }}
-        >
-          <div
-            className="auto-add-modal-card"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 id="auto-add-clear-title" className="auto-add-modal-title">
-              Clear entire library?
-            </h3>
-            <p className="auto-add-modal-text">
-              This will permanently delete <strong>every anime</strong> and
-              every season/episode from <code>data.db</code>. This cannot be
-              undone.
-            </p>
-            <ul className="auto-add-modal-bullets">
-              <li>All Auto-Add imported anime will be removed.</li>
-              <li>All manually added anime will be removed.</li>
-              <li>The resume point is reset (next run starts from page 1).</li>
-              <li>Users, settings, news, and collections are kept.</li>
-            </ul>
-            <div className="auto-add-modal-actions">
-              <button
-                type="button"
-                className="btn-outline"
-                onClick={cancelClearLibrary}
-                disabled={clearing}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="danger"
-                onClick={doClearLibrary}
-                disabled={clearing}
-              >
-                {clearing ? "Clearing…" : "Yes, delete everything"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
