@@ -305,14 +305,14 @@ async function initSchema() {
       applied_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`,
     // ─── Sponsors ───────────────────────────────────────────────────────
-    // Admin-configured spoiler / popup system. See Sponsor type in
-    // src/types.ts. The popup is rendered by SpoilerPopup (via
-    // SponsorOverlay) in App.tsx. v16 adds: subtitle, poster_url, gif_url,
-    // video_url, background_color, button_text, button_link,
-    // secondary_button_text, secondary_button_link, guide_items (JSON),
-    // priority, show_once, auto_close_seconds, enable_animation,
-    // mobile_layout, display_locations (JSON). granted_at / expires_at
-    // define the active window (mirror the premium-user pattern).
+    // Admin-configured full-screen TALL (portrait, ~9:16) sponsor posters.
+    // See Sponsor type in src/types.ts. The poster overlay is rendered by
+    // SponsorOverlay in App.tsx; it pops up on every fresh site open and
+    // stays on screen until the user clicks the always-visible SKIP button
+    // (there is NO auto-skip). Clicking the poster opens link_url.
+    // granted_at / expires_at define the active window (mirror the
+    // premium-user premiumGrantedAt / premiumExpiresAt pattern); outside
+    // that window the sponsor is not shown.
     `CREATE TABLE IF NOT EXISTS sponsors (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL DEFAULT '',
@@ -324,25 +324,6 @@ async function initSchema() {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`,
-    // v16 migrations: add the new spoiler columns to existing databases.
-    // SQLite's ALTER TABLE ADD COLUMN is idempotent-safe via try/catch
-    // (it errors if the column already exists, which we ignore).
-    `ALTER TABLE sponsors ADD COLUMN subtitle TEXT`,
-    `ALTER TABLE sponsors ADD COLUMN poster_url TEXT`,
-    `ALTER TABLE sponsors ADD COLUMN gif_url TEXT`,
-    `ALTER TABLE sponsors ADD COLUMN video_url TEXT`,
-    `ALTER TABLE sponsors ADD COLUMN background_color TEXT`,
-    `ALTER TABLE sponsors ADD COLUMN button_text TEXT`,
-    `ALTER TABLE sponsors ADD COLUMN button_link TEXT`,
-    `ALTER TABLE sponsors ADD COLUMN secondary_button_text TEXT`,
-    `ALTER TABLE sponsors ADD COLUMN secondary_button_link TEXT`,
-    `ALTER TABLE sponsors ADD COLUMN guide_items TEXT`,
-    `ALTER TABLE sponsors ADD COLUMN priority INTEGER NOT NULL DEFAULT 1`,
-    `ALTER TABLE sponsors ADD COLUMN show_once INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE sponsors ADD COLUMN auto_close_seconds INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE sponsors ADD COLUMN enable_animation INTEGER NOT NULL DEFAULT 1`,
-    `ALTER TABLE sponsors ADD COLUMN mobile_layout INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE sponsors ADD COLUMN display_locations TEXT`,
     `CREATE INDEX IF NOT EXISTS idx_sponsors_enabled ON sponsors (enabled)`,
     `INSERT OR IGNORE INTO schema_version (version) VALUES (14)`
   ];
@@ -597,16 +578,6 @@ function parseUserRow(r) {
 }
 
 function parseSponsorRow(r) {
-  // v16: parse all spoiler fields. Old rows missing the new columns will
-  // have undefined for the optional fields, which the frontend handles.
-  let guideItems = undefined;
-  try {
-    if (r.guide_items) guideItems = JSON.parse(r.guide_items);
-  } catch { guideItems = undefined; }
-  let displayLocations = undefined;
-  try {
-    if (r.display_locations) displayLocations = JSON.parse(r.display_locations);
-  } catch { displayLocations = undefined; }
   return {
     id: String(r.id || ""),
     title: String(r.title || ""),
@@ -616,23 +587,6 @@ function parseSponsorRow(r) {
     expiresAt: r.expires_at || undefined,
     enabled: Boolean(r.enabled),
     createdAt: String(r.created_at || ""),
-    // v16 spoiler fields
-    subtitle: r.subtitle || undefined,
-    posterUrl: r.poster_url || undefined,
-    gifUrl: r.gif_url || undefined,
-    videoUrl: r.video_url || undefined,
-    backgroundColor: r.background_color || undefined,
-    buttonText: r.button_text || undefined,
-    buttonLink: r.button_link || undefined,
-    secondaryButtonText: r.secondary_button_text || undefined,
-    secondaryButtonLink: r.secondary_button_link || undefined,
-    guideItems,
-    priority: Number(r.priority) || 1,
-    showOnce: Boolean(r.show_once),
-    autoCloseSeconds: Number(r.auto_close_seconds) || 0,
-    enableAnimation: r.enable_animation === null || r.enable_animation === undefined ? true : Boolean(r.enable_animation),
-    mobileLayout: Boolean(r.mobile_layout),
-    displayLocations,
   };
 }
 
@@ -890,48 +844,26 @@ async function writeToTables(client, data) {
   }
 
   // --- Sponsors ---
-  // v16 spoiler/popup system. The full field set is persisted here. JSON
-  // fields (guide_items, display_locations) are stringified. Booleans are
-  // stored as 0/1. The image_url / link_url columns are kept for backward
-  // compat with old rows; button_link is the preferred action link going
-  // forward (the frontend falls back to link_url if button_link is empty).
+  // Full-screen TALL (portrait, ~9:16) sponsor overlay posters managed
+  // from the admin "Sponsor" tab. imageUrl may be a static image
+  // (PNG/JPG/WebP) OR an animated GIF / animated WebP — the overlay just
+  // uses <img> which renders both. granted_at / expires_at mirror the
+  // premium-user window pattern; outside [granted_at, expires_at] the
+  // sponsor is not shown. The runtime overlay never auto-skips.
   for (const id of delSponsors) batch.push({ sql: "DELETE FROM sponsors WHERE id = ?", args: [id] });
   for (const s of sponsors) {
     batch.push({
-      sql: `INSERT INTO sponsors (
-              id, title, image_url, link_url, granted_at, expires_at, enabled, created_at, updated_at,
-              subtitle, poster_url, gif_url, video_url, background_color,
-              button_text, button_link, secondary_button_text, secondary_button_link,
-              guide_items, priority, show_once, auto_close_seconds, enable_animation, mobile_layout, display_locations
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      sql: `INSERT INTO sponsors (id, title, image_url, link_url, granted_at, expires_at, enabled, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               title=excluded.title, image_url=excluded.image_url, link_url=excluded.link_url,
               granted_at=excluded.granted_at, expires_at=excluded.expires_at,
-              enabled=excluded.enabled, updated_at=excluded.updated_at,
-              subtitle=excluded.subtitle, poster_url=excluded.poster_url, gif_url=excluded.gif_url,
-              video_url=excluded.video_url, background_color=excluded.background_color,
-              button_text=excluded.button_text, button_link=excluded.button_link,
-              secondary_button_text=excluded.secondary_button_text, secondary_button_link=excluded.secondary_button_link,
-              guide_items=excluded.guide_items, priority=excluded.priority, show_once=excluded.show_once,
-              auto_close_seconds=excluded.auto_close_seconds, enable_animation=excluded.enable_animation,
-              mobile_layout=excluded.mobile_layout, display_locations=excluded.display_locations`,
+              enabled=excluded.enabled, updated_at=excluded.updated_at`,
       args: [
-        String(s.id ?? ""), String(s.title ?? ""), String(s.imageUrl ?? ""), String(s.linkUrl ?? ""),
+        String(s.id ?? ""), String(s.title ?? ""), String(s.imageUrl ?? ""),
+        String(s.linkUrl ?? ""),
         s.grantedAt ?? null, s.expiresAt ?? null, s.enabled ? 1 : 0,
-        String(s.createdAt ?? now), now,
-        // v16 fields
-        s.subtitle ?? null, s.posterUrl ?? null, s.gifUrl ?? null, s.videoUrl ?? null,
-        s.backgroundColor ?? null,
-        s.buttonText ?? null, s.buttonLink ?? null,
-        s.secondaryButtonText ?? null, s.secondaryButtonLink ?? null,
-        Array.isArray(s.guideItems) ? JSON.stringify(s.guideItems) : null,
-        Math.max(1, Number(s.priority) || 1),
-        s.showOnce ? 1 : 0,
-        Math.max(0, Number(s.autoCloseSeconds) || 0),
-        (s.enableAnimation === false) ? 0 : 1,
-        s.mobileLayout ? 1 : 0,
-        Array.isArray(s.displayLocations) ? JSON.stringify(s.displayLocations) : null,
+        String(s.createdAt ?? now), now
       ]
     });
   }

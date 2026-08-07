@@ -332,46 +332,29 @@ CREATE INDEX IF NOT EXISTS idx_unlocks_anime  ON unlocks (anime_id);
 
 
 -- ---------------------------------------------------------------------
--- SPONSORS / SPOILER POPUPS - admin-configured modern popups (v15 + v16).
--- One row per popup. The SpoilerOverlay component (delegating to
--- SpoilerPopup) on the frontend picks the highest-priority enabled &
--- in-window popup whose display_locations includes the current page, and
--- renders it as a modern modal (dark blurred overlay, large rounded white
--- container, smooth scale-in animation). Supports banner / poster / GIF /
--- video, primary + secondary buttons, guide box, priority, auto-close,
--- and show-once logic.
---
--- v16 columns (subtitle ... display_locations) are added via ALTER TABLE
--- migrations in server/index.js for existing databases. New databases
--- created from this SQL file get them inline.
+-- SPONSORS - admin-configured full-screen TALL (portrait, ~9:16) sponsor
+-- posters (added v15). One row per sponsor. The SponsorOverlay component
+-- on the frontend picks the first enabled & in-window sponsor and shows it
+-- as a full-screen portrait poster. The SKIP button is ALWAYS visible —
+-- there is NO auto-skip; the user closes the poster by clicking SKIP (or
+-- the backdrop). image_url may be a static image (PNG/JPG/WebP) OR an
+-- animated GIF / animated WebP — the overlay just uses <img> which
+-- renders both.
+-- granted_at / expires_at define the active window (mirror the premium-
+-- user premiumGrantedAt / premiumExpiresAt pattern). Outside that window
+-- the sponsor is not shown. They are optional (NULL = always active until
+-- manually disabled or deleted).
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS sponsors (
-  id                        TEXT PRIMARY KEY,
-  title                     TEXT NOT NULL DEFAULT '',
-  image_url                 TEXT NOT NULL DEFAULT '',         -- banner (16:9)
-  link_url                  TEXT NOT NULL DEFAULT '',         -- legacy click target (button_link preferred)
-  granted_at                TEXT,                             -- ISO timestamp or NULL
-  expires_at                TEXT,                             -- ISO timestamp or NULL
-  enabled                   INTEGER NOT NULL DEFAULT 1,       -- 0/1 boolean
-  created_at                TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at                TEXT NOT NULL DEFAULT (datetime('now')),
-  -- v16 spoiler fields
-  subtitle                  TEXT,
-  poster_url                TEXT,                             -- 9:16 portrait
-  gif_url                   TEXT,                             -- animation preserved
-  video_url                 TEXT,                             -- mp4/webm
-  background_color          TEXT,                             -- hex / css color
-  button_text               TEXT,
-  button_link               TEXT,
-  secondary_button_text     TEXT,
-  secondary_button_link     TEXT,
-  guide_items               TEXT,                             -- JSON array of {id,icon,text}
-  priority                  INTEGER NOT NULL DEFAULT 1,       -- higher = shown first
-  show_once                 INTEGER NOT NULL DEFAULT 0,       -- 0=once per session, 1=once ever (localStorage)
-  auto_close_seconds        INTEGER NOT NULL DEFAULT 0,       -- 0 = no auto-close
-  enable_animation          INTEGER NOT NULL DEFAULT 1,       -- 1=fade+scale, 0=instant
-  mobile_layout             INTEGER NOT NULL DEFAULT 0,       -- 0=default, 1=compact
-  display_locations         TEXT                              -- JSON array: ["home","watch","all"]
+  id              TEXT PRIMARY KEY,
+  title           TEXT NOT NULL DEFAULT '',
+  image_url       TEXT NOT NULL DEFAULT '',
+  link_url        TEXT NOT NULL DEFAULT '',
+  granted_at      TEXT,                          -- ISO timestamp or NULL
+  expires_at      TEXT,                          -- ISO timestamp or NULL
+  enabled         INTEGER NOT NULL DEFAULT 1,    -- 0/1 boolean
+  created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_sponsors_enabled ON sponsors (enabled);
 

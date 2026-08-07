@@ -22,7 +22,6 @@ import {
   useDbStats, DbStatusDot, TURSO_PLANS, planIdFromQuota,
 } from "../shared";
 import { AutoAddAnime } from "./admin/AutoAddAnime";
-import { SpoilerManager } from "../components/SpoilerManager";
 
 // v17: Shared GraphQL fragments for characters + staff.
 // These mirror the server-side scraper's CHARACTER_EDGE_FIELDS and
@@ -1754,13 +1753,240 @@ export function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: Ap
 // preview (= expiresAt). The runtime overlay NEVER auto-skips — the SKIP
 // button is always visible and the poster stays until the user clicks it.
 export function SponsorAdmin({ data, commit, setMessage }: { data: AppData; commit: (d: AppData) => void; setMessage: (v: string) => void }) {
-  // v16: The sponsor tab now renders the new SpoilerManager — a full
-  // spoiler/popup system with modern modal design, banner/poster/GIF/video
-  // support, primary + secondary buttons, guide box, priority, auto-close,
-  // show-once logic, and display-location targeting. All mutations still
-  // flow through the parent's commit() callback, so the existing save
-  // system is untouched. See src/components/SpoilerManager.tsx.
-  return <SpoilerManager data={data} commit={commit} setMessage={setMessage} />;
+  const sponsors = Array.isArray(data.sponsors) ? data.sponsors : [];
+  const [editing, setEditing] = useState<Sponsor | null>(null);
+  // Duration picker state for the "active window". Mirrors the premium
+  // user picker exactly so the UX is identical across both admin tabs.
+  const [duration, setDuration] = useState({ days: 30, hours: 0, minutes: 0, seconds: 0 });
+  // Live "now" tick so the countdown preview in the edit form updates every second.
+  const [nowTick, setNowTick] = useState(Date.now());
+
+  useEffect(() => {
+    const t = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const blankDraft: Sponsor = {
+    id: makeId("sponsor"),
+    title: "",
+    imageUrl: "",
+    linkUrl: "",
+    grantedAt: undefined,
+    expiresAt: undefined,
+    enabled: true,
+    createdAt: new Date().toISOString(),
+  };
+
+  // Apply the duration picker to the sponsor being saved. Mirrors the
+  // premium-user applyRoleChange logic:
+  //  - New sponsor (no grantedAt yet): stamp grantedAt = now, expiresAt = now + duration.
+  //  - Existing sponsor whose duration inputs still equal the remaining
+  //    time: keep the existing timestamps (so saving without touching the
+  //    picker doesn't silently reset the window).
+  //  - Existing sponsor whose duration inputs were edited: re-stamp
+  //    grantedAt = now, expiresAt = now + new duration.
+  const applyWindow = (sponsor: Sponsor, dur: { days: number; hours: number; minutes: number; seconds: number }, prev: Sponsor | null): Sponsor => {
+    const wasActive = !!(prev?.grantedAt && prev?.expiresAt);
+    const durAllZero = !dur.days && !dur.hours && !dur.minutes && !dur.seconds;
+    if (wasActive && durAllZero) {
+      // Preserve existing window.
+      return { ...sponsor, grantedAt: prev!.grantedAt, expiresAt: prev!.expiresAt };
+    }
+    if (durAllZero) {
+      // No duration picked and no existing window: leave undefined (always active).
+      return { ...sponsor, grantedAt: undefined, expiresAt: undefined };
+    }
+    return {
+      ...sponsor,
+      grantedAt: prev?.grantedAt || new Date().toISOString(),
+      expiresAt: computePremiumExpiry(dur.days, dur.hours, dur.minutes, dur.seconds),
+    };
+  };
+
+  const saveDraft = () => {
+    if (!editing) return;
+    if (!editing.imageUrl?.trim()) { setMessage("Sponsor poster image is required."); return; }
+    if (!editing.linkUrl?.trim()) { setMessage("Sponsor link URL is required."); return; }
+    const prev = sponsors.find((s) => s.id === editing.id) || null;
+    const cleaned = applyWindow(editing, duration, prev);
+    const exists = sponsors.some((s) => s.id === cleaned.id);
+    const nextSponsors = exists
+      ? sponsors.map((s) => (s.id === cleaned.id ? cleaned : s))
+      : [...sponsors, cleaned];
+    commit({ ...data, sponsors: nextSponsors });
+    setEditing(null);
+    setMessage(exists ? "Sponsor updated." : "Sponsor created.");
+  };
+
+  const addNew = () => {
+    const fresh = { ...blankDraft, id: makeId("sponsor"), createdAt: new Date().toISOString() };
+    setEditing(fresh);
+    // Default new sponsors to 30 days (matches the premium-user default).
+    setDuration({ days: 30, hours: 0, minutes: 0, seconds: 0 });
+  };
+
+  const deleteSponsor = (sponsor: Sponsor) => {
+    if (!confirm(`Delete sponsor "${sponsor.title || "Untitled"}"? This cannot be undone.`)) return;
+    commit({ ...data, sponsors: sponsors.filter((s) => s.id !== sponsor.id) });
+    setMessage("Sponsor deleted.");
+  };
+
+  const toggleEnabled = (sponsor: Sponsor) => {
+    const updated = { ...sponsor, enabled: !sponsor.enabled };
+    commit({ ...data, sponsors: sponsors.map((s) => (s.id === sponsor.id ? updated : s)) });
+  };
+
+  // When the admin clicks "Edit" on an existing sponsor, pre-populate the
+  // duration picker with the *remaining* time (same UX as premium users).
+  const openEdit = (sponsor: Sponsor) => {
+    setEditing(sponsor);
+    if (sponsor.expiresAt) {
+      const remainingMs = new Date(sponsor.expiresAt).getTime() - Date.now();
+      const bd = breakdownDuration(remainingMs);
+      setDuration({ days: bd.days, hours: bd.hours, minutes: bd.minutes, seconds: bd.seconds });
+    } else {
+      setDuration({ days: 30, hours: 0, minutes: 0, seconds: 0 });
+    }
+  };
+
+  // Compute the "End at" preview for the duration picker (now + duration).
+  const endAtIso = computePremiumExpiry(duration.days, duration.hours, duration.minutes, duration.seconds);
+  const endAtPreview = formatIst(endAtIso);
+  // For the edit form, if the sponsor already has an expiry and the admin
+  // didn't touch the duration inputs (all zero), show the existing expiry.
+  const editingExisting = editing?.grantedAt && editing?.expiresAt;
+  const durAllZero = !duration.days && !duration.hours && !duration.minutes && !duration.seconds;
+  const effectiveExpiry = (editingExisting && durAllZero) ? editing!.expiresAt! : endAtIso;
+  const effectivePreview = formatIst(effectiveExpiry);
+  // Live countdown for the edit form.
+  const countdownMs = (editingExisting && durAllZero)
+    ? (new Date(editing!.expiresAt!).getTime() - nowTick)
+    : (new Date(endAtIso).getTime() - nowTick);
+  const cd = breakdownDuration(countdownMs);
+
+  const DurationPicker = ({ value, onChange }: { value: { days: number; hours: number; minutes: number; seconds: number }; onChange: (v: { days: number; hours: number; minutes: number; seconds: number }) => void }) => (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
+      <label className="field"><span>Days</span><input type="number" min={0} value={value.days} onChange={(e) => onChange({ ...value, days: Math.max(0, Number(e.target.value) || 0) })} /></label>
+      <label className="field"><span>Hours</span><input type="number" min={0} max={23} value={value.hours} onChange={(e) => onChange({ ...value, hours: Math.max(0, Math.min(23, Number(e.target.value) || 0)) })} /></label>
+      <label className="field"><span>Minutes</span><input type="number" min={0} max={59} value={value.minutes} onChange={(e) => onChange({ ...value, minutes: Math.max(0, Math.min(59, Number(e.target.value) || 0)) })} /></label>
+      <label className="field"><span>Seconds</span><input type="number" min={0} max={59} value={value.seconds} onChange={(e) => onChange({ ...value, seconds: Math.max(0, Math.min(59, Number(e.target.value) || 0)) })} /></label>
+    </div>
+  );
+
+  return <div>
+    <div className="admin-section-head">
+      <div>
+        <h2>Sponsor</h2>
+        <p>Full-screen TALL (portrait, ~9:16) sponsor poster that pops up on every fresh site open. Upload a poster via the cropper (or paste a URL — static image or animated GIF/WebP both work), set a link, and pick how long the sponsor stays active using the days / hours / minutes / seconds picker. The SKIP button is always visible — the poster does NOT auto-skip.</p>
+      </div>
+      <button className="btn-primary" onClick={addNew}>+ Add Sponsor</button>
+    </div>
+
+    {editing && (
+      <section className="admin-panel" style={{ marginBottom: 16, border: "1px solid var(--accent)" }}>
+        <h3>{sponsors.some((s) => s.id === editing.id) ? "Edit Sponsor" : "New Sponsor"}</h3>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
+          <label className="field"><span>Title (internal label)</span><input value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} placeholder="e.g. Summer Sale 2026" /></label>
+          <label className="field"><span>Link URL (click target)</span><input value={editing.linkUrl} onChange={(e) => setEditing({ ...editing, linkUrl: e.target.value })} placeholder="https://example.com/offer" /></label>
+          <label className="field"><span>Enabled</span><select value={String(editing.enabled)} onChange={(e) => setEditing({ ...editing, enabled: e.target.value === "true" })}><option value="true">Enabled</option><option value="false">Disabled</option></select></label>
+        </div>
+
+        {/* Active window — duration picker (days / hours / minutes / seconds),
+            mirroring the premium-user admin tab. Shows a live "End at" preview
+            and, when editing an existing sponsor, "Added at" (= grantedAt). */}
+        <div style={{ marginTop: 16 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6, color: "var(--accent, #4ade80)" }}>Active window (duration from now)</div>
+          <DurationPicker value={duration} onChange={setDuration} />
+          <div style={{ marginTop: 12, display: "flex", gap: 24, flexWrap: "wrap", fontSize: 13 }}>
+            {editingExisting && (
+              <span><strong style={{ color: "#d4af37" }}>Added at:</strong> {formatIst(editing!.grantedAt) || "—"}</span>
+            )}
+            <span><strong style={{ color: "#d4af37" }}>End at:</strong> {effectivePreview || "—"}</span>
+            <span style={{ fontFamily: "monospace", color: countdownMs > 0 ? "#4ade80" : "#ef4444" }}>
+              {countdownMs > 0
+                ? `⏳ ${String(cd.days).padStart(2, "0")}d ${String(cd.hours).padStart(2, "0")}h ${String(cd.minutes).padStart(2, "0")}m ${String(cd.seconds).padStart(2, "0")}s`
+                : "Expired / not yet active"}
+            </span>
+          </div>
+          <p className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+            Leave all fields at 0 to keep the existing window (when editing) or to make the sponsor always active (when creating). Saving with a non-zero duration re-stamps "Added at" to now.
+          </p>
+        </div>
+
+        {/* Poster upload — uses cropper.js with a 9:16 portrait aspect so the
+            admin can crop their image to a tall poster. Both static images
+            and animated GIFs go through the crop modal (GIFs keep animation). */}
+        <div style={{ marginTop: 16, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+          <div>
+            <label className="field"><span>Poster image URL OR upload a file (cropper will open)</span><input value={editing.imageUrl.startsWith("data:") ? "" : editing.imageUrl} onChange={(e) => setEditing({ ...editing, imageUrl: e.target.value })} placeholder="https://example.com/poster.gif" /></label>
+            <CropUpload label="Upload & crop poster (9:16 portrait)" aspect={9 / 16} onDone={(url) => setEditing({ ...editing, imageUrl: url })} />
+            {editing.imageUrl && <p className="muted" style={{ fontSize: 12, marginTop: 6 }}>{editing.imageUrl.startsWith("data:") ? "(Using cropped / uploaded image — embedded as data URL)" : "(Using URL — not cropped)"}</p>}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", background: "#0a0a0a", border: "1px solid #333", borderRadius: 10, minHeight: 220, padding: 12 }}>
+            {editing.imageUrl
+              ? <img src={editing.imageUrl} alt="Sponsor preview" style={{ maxHeight: 360, maxWidth: "100%", aspectRatio: "9 / 16", objectFit: "cover", borderRadius: 6 }} />
+              : <span style={{ color: "#666", fontSize: 13 }}>Poster preview (9:16 portrait)</span>}
+          </div>
+        </div>
+        <div style={{ marginTop: 12, display: "flex", gap: 8 }}>
+          <button className="btn-primary" onClick={saveDraft}>Save Sponsor</button>
+          <button className="btn-outline" onClick={() => setEditing(null)}>Cancel</button>
+        </div>
+      </section>
+    )}
+
+    {sponsors.length === 0 && !editing && (
+      <div className="empty-state" style={{ padding: 40, textAlign: "center", color: "#888" }}>
+        <p>No sponsors yet. Click "Add Sponsor" to create your first one.</p>
+      </div>
+    )}
+
+    {sponsors.length > 0 && (
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 16 }}>
+        {sponsors.map((sponsor) => {
+          const now = Date.now();
+          const startMs = sponsor.grantedAt ? new Date(sponsor.grantedAt).getTime() : -Infinity;
+          const endMs = sponsor.expiresAt ? new Date(sponsor.expiresAt).getTime() : Infinity;
+          const inWindow = now >= startMs && now <= endMs;
+          const status = !sponsor.enabled ? "Disabled" : !inWindow ? "Scheduled" : "Active";
+          const statusColor = !sponsor.enabled ? "#888" : !inWindow ? "#eab308" : "#4ade80";
+          // Live countdown for the card footer.
+          const remainingMs = sponsor.expiresAt ? (endMs - now) : Infinity;
+          const cdCard = breakdownDuration(remainingMs);
+          return (
+            <div key={sponsor.id} className="admin-panel" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ aspectRatio: "9 / 16", background: "#0a0a0a", borderRadius: 8, overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                {sponsor.imageUrl
+                  ? <img src={sponsor.imageUrl} alt={sponsor.title} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                  : <span style={{ color: "#666", fontSize: 12 }}>No image</span>}
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong style={{ fontSize: 14 }}>{sponsor.title || "Untitled"}</strong>
+                <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 999, background: `${statusColor}22`, color: statusColor, fontWeight: 700 }}>{status}</span>
+              </div>
+              <div style={{ fontSize: 11, color: "#aaa", display: "flex", flexDirection: "column", gap: 2 }}>
+                <span>Link: <a href={sponsor.linkUrl} target="_blank" rel="noreferrer" style={{ color: "#4ade80" }}>{sponsor.linkUrl?.slice(0, 30) || "—"}{sponsor.linkUrl && sponsor.linkUrl.length > 30 ? "…" : ""}</a></span>
+                {sponsor.grantedAt && <span><strong style={{ color: "#d4af37" }}>Added at:</strong> {formatIst(sponsor.grantedAt) || "—"}</span>}
+                {sponsor.expiresAt && <span><strong style={{ color: "#d4af37" }}>End at:</strong> {formatIst(sponsor.expiresAt) || "—"}</span>}
+                {sponsor.expiresAt && (
+                  <span style={{ fontFamily: "monospace", color: remainingMs > 0 ? "#4ade80" : "#ef4444" }}>
+                    {remainingMs > 0
+                      ? `⏳ ${String(cdCard.days).padStart(2, "0")}d ${String(cdCard.hours).padStart(2, "0")}h ${String(cdCard.minutes).padStart(2, "0")}m ${String(cdCard.seconds).padStart(2, "0")}s`
+                      : "Expired"}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                <button className="btn-outline" style={{ flex: 1 }} onClick={() => openEdit(sponsor)}>Edit</button>
+                <button className="btn-outline" style={{ flex: 1 }} onClick={() => toggleEnabled(sponsor)}>{sponsor.enabled ? "Disable" : "Enable"}</button>
+                <button className="danger" onClick={() => deleteSponsor(sponsor)}>Delete</button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    )}
+  </div>;
 }
 
 export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commit: (d: AppData) => void; currentUser: User | null }) {
