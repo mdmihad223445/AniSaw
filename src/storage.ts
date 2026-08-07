@@ -167,6 +167,7 @@ function mergeWithCache(server: AppData, cached: AppData | null): AppData {
     users:       useCacheIfEmpty(server.users,       cached.users),
     collections: useCacheIfEmpty(server.collections, cached.collections),
     news:        useCacheIfEmpty(server.news,        cached.news),
+    sponsors:    useCacheIfEmpty(server.sponsors,    cached.sponsors),
     apiKeys:     useCacheIfEmpty(server.apiKeys,     cached.apiKeys),
     adLogs:      useCacheIfEmpty(server.adLogs,      cached.adLogs),
     auditLogs:   useCacheIfEmpty(server.auditLogs,   cached.auditLogs),
@@ -331,6 +332,7 @@ async function migrateData(data: AppData): Promise<AppData> {
       collections: safeCollections
         .filter((collection) => !legacyCollectionIds.has(collection.id))
         .map((collection) => ({ ...collection, animeIds: (collection.animeIds ?? []).filter((id) => !legacyAnimeIds.has(id)) })),
+      sponsors: Array.isArray(data?.sponsors) ? data.sponsors : [],
       settings: {
         ...defaultSettings,
         ...(data.settings ?? {}),
@@ -350,7 +352,7 @@ async function migrateData(data: AppData): Promise<AppData> {
       news: safeNews.filter((article) => !legacyNewsIds.has(article.id)),
       users: safeUsers.map((user) => founderAccounts.some((founder) => founder.email === user.email.toLowerCase())
         ? { ...user, customId: user.customId ?? user.id, bannerSize: user.bannerSize ?? "wide", emailVerified: user.emailVerified ?? true, twoFactorEnabled: user.twoFactorEnabled ?? false, role: "founder" as const, watching: (user.watching ?? []).filter((id) => !legacyAnimeIds.has(id)), toWatch: (user.toWatch ?? []).filter((id) => !legacyAnimeIds.has(id)), watched: (user.watched ?? []).filter((id) => !legacyAnimeIds.has(id)), favorites: user.favorites ?? [], watchHistory: user.watchHistory ?? [] }
-        : { ...user, customId: user.customId ?? user.id, bannerSize: user.bannerSize, emailVerified: user.emailVerified ?? false, twoFactorEnabled: user.twoFactorEnabled ?? false, role: String(user.role) === "user" ? "free user" as const : user.role, watching: (user.watching ?? []).filter((id) => !legacyAnimeIds.has(id)), toWatch: (user.toWatch ?? []).filter((id) => !legacyAnimeIds.has(id)), watched: (user.watched ?? []).filter((id) => !legacyAnimeIds.has(id)), favorites: user.favorites ?? [], watchHistory: user.watchHistory ?? [] })
+        : { ...user, customId: user.customId ?? user.id, bannerSize: user.bannerSize, emailVerified: user.emailVerified ?? false, twoFactorEnabled: user.twoFactorEnabled ?? false, role: String(user.role) === "user" ? "free user" as const : user.role, premiumGrantedAt: user.premiumGrantedAt, premiumExpiresAt: user.premiumExpiresAt, watching: (user.watching ?? []).filter((id) => !legacyAnimeIds.has(id)), toWatch: (user.toWatch ?? []).filter((id) => !legacyAnimeIds.has(id)), watched: (user.watched ?? []).filter((id) => !legacyAnimeIds.has(id)), favorites: user.favorites ?? [], watchHistory: user.watchHistory ?? [] })
   };
   for (const founder of founderAccounts) {
     if (!migrated.users.some((user) => user.email.toLowerCase() === founder.email)) {
@@ -394,7 +396,7 @@ export async function createDefaultData(): Promise<AppData> {
     favorites: [],
     watchHistory: []
   })));
-  const data: AppData = { animes: starterAnime, users, collections: starterCollections, news: starterNews, settings: defaultSettings, ai: defaultAi, ads: defaultAds, database: defaultDatabase, discord: defaultDiscord, email: defaultEmail, apiKeys: [], adAnalytics: defaultAdAnalytics, adLogs: [], auditLogs: [], unlocks: [] };
+  const data: AppData = { animes: starterAnime, users, collections: starterCollections, news: starterNews, sponsors: [], settings: defaultSettings, ai: defaultAi, ads: defaultAds, database: defaultDatabase, discord: defaultDiscord, email: defaultEmail, apiKeys: [], adAnalytics: defaultAdAnalytics, adLogs: [], auditLogs: [], unlocks: [] };
   return data;
 }
 

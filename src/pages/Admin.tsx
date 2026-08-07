@@ -4,7 +4,7 @@ import { cropAnimatedGif } from "../gifCrop";
 import type {
   AdsConfig, Anime, AnimeCredit, ApiPermission, AppData, Episode, EpisodeSource,
   LanguageOption, NewsArticle, Part, Season, SiteSettings, User, UserRole,
-  AuditAction,
+  Sponsor, AuditAction,
 } from "../types";
 import {
   gravatar, makeId, saveData, createDefaultData, sha256, listUserDevices,
@@ -15,6 +15,7 @@ import {
   genreAliases, roleLabel, roleIcon, animeSlug, animeEpisodeCount, latestEpisodeInfo,
   announceDiscord, blankEpisode, blankNews, adProviders, withAudit, iconUrls,
   adminTabFromPath, adminPathForTab, seasonEpisodePath, canManageApis, editableRolesFor,
+  formatIst, breakdownDuration, computePremiumExpiry,
   type AdminTab, type AniListMedia, type AniListPageResult,
   type DbStats,
   FastImage, RoleBadge, ImageCropModal, CropUpload, MarkdownTerms,
@@ -150,7 +151,7 @@ export function Admin({ data, commit, setData, currentUser, allowed, setMessage,
     openAdminTab("add");
   };
   const visibleAnime = data.animes.filter((anime) => anime.title.toLowerCase().includes(searchAnime.toLowerCase()) || anime.genre.toLowerCase().includes(searchAnime.toLowerCase()));
-  return <div className="admin-page"><aside className="admin-sidebar"><h1>Admin</h1><small>Secret owner console</small><button className={tab === "dashboard" ? "active" : ""} onClick={() => openAdminTab("dashboard")}>Dashboard</button><button className={tab === "users" ? "active" : ""} onClick={() => openAdminTab("users")}>Users</button><button className={tab === "anime" ? "active" : ""} onClick={() => openAdminTab("anime")}>Anime List</button><button className={tab === "add" ? "active" : ""} onClick={makeNewAnime}>Add Anime</button><button className={tab === "news" ? "active" : ""} onClick={() => openAdminTab("news")}>News</button><button className={tab === "hero" ? "active" : ""} onClick={() => openAdminTab("hero")}>Hero Banner</button><button className={tab === "ads" ? "active" : ""} onClick={() => openAdminTab("ads")}>Ads</button><button className={tab === "database" ? "active" : ""} onClick={() => openAdminTab("database")}>Database</button><button className={tab === "discord" ? "active" : ""} onClick={() => openAdminTab("discord")}>Discord Bot</button><button className={tab === "email" ? "active" : ""} onClick={() => openAdminTab("email")}>Email</button>{canManageApis(currentUser?.role) && <button className={tab === "api" ? "active" : ""} onClick={() => openAdminTab("api")}>API Keys</button>}<button className={tab === "footer" ? "active" : ""} onClick={() => openAdminTab("footer")}>Footer</button><button className={tab === "termsAdmin" ? "active" : ""} onClick={() => openAdminTab("termsAdmin")}>Terms</button><button className={tab === "aniAi" ? "active" : ""} onClick={() => openAdminTab("aniAi")}>Ani Ai</button><button className={tab === "autoAdd" ? "active" : ""} onClick={() => openAdminTab("autoAdd")}>Auto Add Anime</button><button className={tab === "site" ? "active" : ""} onClick={() => openAdminTab("site")}>Site Settings</button><button className={tab === "audit" ? "active" : ""} onClick={() => openAdminTab("audit")}>Audit Logs</button></aside><section className="admin-editor">{tab === "dashboard" && <AdminDashboard data={data} />}{tab === "users" && <UsersAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "site" && <SiteSettingsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Site Settings", "Updated site settings"))} setMessage={setMessage} />}{tab === "footer" && <FooterAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Footer", "Updated footer settings"))} setMessage={setMessage} />}{tab === "termsAdmin" && <TermsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Terms", "Updated terms page"))} setMessage={setMessage} />}{tab === "aniAi" && <AniAiAdmin data={data} commit={commit} currentUser={currentUser} setMessage={setMessage} />}{tab === "autoAdd" && <AutoAddAnime data={data} commit={commit} currentUser={currentUser} setMessage={setMessage} refreshData={refreshData} />}{tab === "ads" && <AdsAdmin data={data} commit={(next) => { void commit(withAudit(next, currentUser, "settings:edit", "Ads", "Updated ad settings")); setMessage("Saved changes successfully."); }} />}{tab === "database" && <DatabaseAdmin data={data} commit={(next) => { void commit(withAudit(next, currentUser, "settings:edit", "Database", "Updated database settings")); setMessage("Saved changes successfully."); }} setData={setData} />}{tab === "discord" && <DiscordAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "discord:edit", "Discord Bot", "Updated Discord bot settings"))} />}{tab === "email" && <EmailAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "email:edit", "Email", "Updated email settings"))} setMessage={setMessage} />}{tab === "api" && <ApiAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "news" && <NewsAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "hero" && <HeroBannerAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Hero Banner", "Updated hero banner"))} setMessage={setMessage} />}{tab === "audit" && <AuditLogsAdmin data={data} />}{tab === "anime" && <><div className="admin-section-head"><div><h2>Anime List</h2><p>Search, edit, or delete titles.</p></div><button className="btn-primary" onClick={makeNewAnime}>Add Anime</button></div><label className="field"><span>Search anime</span><input value={searchAnime} onChange={(e) => setSearchAnime(e.target.value)} placeholder="Title or genre" /></label><div className="admin-anime-layout"><div className="admin-anime-list">{visibleAnime.map((a) => <button key={a.id} className={a.id === draft.id ? "active" : ""} onClick={() => setSelectedId(a.id)}><img src={a.poster} alt="" /><span><strong>{a.title}</strong><small>{(a.genres?.length ? a.genres : [a.genre]).join(", ")} - {a.seasons.length} season(s)</small></span></button>)}</div><div><AnimeForm draft={draft} setDraft={setDraft} /><div className="admin-actions"><button className="btn-primary" onClick={saveAnime}>Save Changes</button><button className="danger" onClick={() => delAnime()}>Delete Anime</button></div><SeasonManager anime={draft} setAnime={setDraft} /></div></div></>}{tab === "add" && <><div className="admin-section-head"><div><h2>Add Anime</h2><p>Use AniList ID for metadata sync, then add streams/seasons as needed.</p></div></div><AnimeForm draft={draft} setDraft={setDraft} /><div className="admin-actions"><button className="btn-primary" onClick={saveAnime}>Create Anime</button><button className="btn-outline" onClick={makeNewAnime}>Clear Form</button></div><SeasonManager anime={draft} setAnime={setDraft} /></>}</section></div>;
+  return <div className="admin-page"><aside className="admin-sidebar"><h1>Admin</h1><small>Secret owner console</small><button className={tab === "dashboard" ? "active" : ""} onClick={() => openAdminTab("dashboard")}>Dashboard</button><button className={tab === "users" ? "active" : ""} onClick={() => openAdminTab("users")}>Users</button><button className={tab === "anime" ? "active" : ""} onClick={() => openAdminTab("anime")}>Anime List</button><button className={tab === "add" ? "active" : ""} onClick={makeNewAnime}>Add Anime</button><button className={tab === "news" ? "active" : ""} onClick={() => openAdminTab("news")}>News</button><button className={tab === "hero" ? "active" : ""} onClick={() => openAdminTab("hero")}>Hero Banner</button><button className={tab === "ads" ? "active" : ""} onClick={() => openAdminTab("ads")}>Ads</button><button className={tab === "sponsor" ? "active" : ""} onClick={() => openAdminTab("sponsor")}>Sponsor</button><button className={tab === "database" ? "active" : ""} onClick={() => openAdminTab("database")}>Database</button><button className={tab === "discord" ? "active" : ""} onClick={() => openAdminTab("discord")}>Discord Bot</button><button className={tab === "email" ? "active" : ""} onClick={() => openAdminTab("email")}>Email</button>{canManageApis(currentUser?.role) && <button className={tab === "api" ? "active" : ""} onClick={() => openAdminTab("api")}>API Keys</button>}<button className={tab === "footer" ? "active" : ""} onClick={() => openAdminTab("footer")}>Footer</button><button className={tab === "termsAdmin" ? "active" : ""} onClick={() => openAdminTab("termsAdmin")}>Terms</button><button className={tab === "aniAi" ? "active" : ""} onClick={() => openAdminTab("aniAi")}>Ani Ai</button><button className={tab === "autoAdd" ? "active" : ""} onClick={() => openAdminTab("autoAdd")}>Auto Add Anime</button><button className={tab === "site" ? "active" : ""} onClick={() => openAdminTab("site")}>Site Settings</button><button className={tab === "audit" ? "active" : ""} onClick={() => openAdminTab("audit")}>Audit Logs</button></aside><section className="admin-editor">{tab === "dashboard" && <AdminDashboard data={data} />}{tab === "users" && <UsersAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "site" && <SiteSettingsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Site Settings", "Updated site settings"))} setMessage={setMessage} />}{tab === "footer" && <FooterAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Footer", "Updated footer settings"))} setMessage={setMessage} />}{tab === "termsAdmin" && <TermsAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Terms", "Updated terms page"))} setMessage={setMessage} />}{tab === "aniAi" && <AniAiAdmin data={data} commit={commit} currentUser={currentUser} setMessage={setMessage} />}{tab === "autoAdd" && <AutoAddAnime data={data} commit={commit} currentUser={currentUser} setMessage={setMessage} refreshData={refreshData} />}{tab === "ads" && <AdsAdmin data={data} commit={(next) => { void commit(withAudit(next, currentUser, "settings:edit", "Ads", "Updated ad settings")); setMessage("Saved changes successfully."); }} />}{tab === "sponsor" && <SponsorAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Sponsor", "Updated sponsor overlay"))} setMessage={setMessage} />}{tab === "database" && <DatabaseAdmin data={data} commit={(next) => { void commit(withAudit(next, currentUser, "settings:edit", "Database", "Updated database settings")); setMessage("Saved changes successfully."); }} setData={setData} />}{tab === "discord" && <DiscordAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "discord:edit", "Discord Bot", "Updated Discord bot settings"))} />}{tab === "email" && <EmailAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "email:edit", "Email", "Updated email settings"))} setMessage={setMessage} />}{tab === "api" && <ApiAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "news" && <NewsAdmin data={data} commit={commit} currentUser={currentUser} />}{tab === "hero" && <HeroBannerAdmin data={data} commit={(next) => commit(withAudit(next, currentUser, "settings:edit", "Hero Banner", "Updated hero banner"))} setMessage={setMessage} />}{tab === "audit" && <AuditLogsAdmin data={data} />}{tab === "anime" && <><div className="admin-section-head"><div><h2>Anime List</h2><p>Search, edit, or delete titles.</p></div><button className="btn-primary" onClick={makeNewAnime}>Add Anime</button></div><label className="field"><span>Search anime</span><input value={searchAnime} onChange={(e) => setSearchAnime(e.target.value)} placeholder="Title or genre" /></label><div className="admin-anime-layout"><div className="admin-anime-list">{visibleAnime.map((a) => <button key={a.id} className={a.id === draft.id ? "active" : ""} onClick={() => setSelectedId(a.id)}><img src={a.poster} alt="" /><span><strong>{a.title}</strong><small>{(a.genres?.length ? a.genres : [a.genre]).join(", ")} - {a.seasons.length} season(s)</small></span></button>)}</div><div><AnimeForm draft={draft} setDraft={setDraft} /><div className="admin-actions"><button className="btn-primary" onClick={saveAnime}>Save Changes</button><button className="danger" onClick={() => delAnime()}>Delete Anime</button></div><SeasonManager anime={draft} setAnime={setDraft} /></div></div></>}{tab === "add" && <><div className="admin-section-head"><div><h2>Add Anime</h2><p>Use AniList ID for metadata sync, then add streams/seasons as needed.</p></div></div><AnimeForm draft={draft} setDraft={setDraft} /><div className="admin-actions"><button className="btn-primary" onClick={saveAnime}>Create Anime</button><button className="btn-outline" onClick={makeNewAnime}>Clear Form</button></div><SeasonManager anime={draft} setAnime={setDraft} /></>}</section></div>;
 }
 
 export function SiteSettingsAdmin({ data, commit, setMessage }: { data: AppData; commit: (d: AppData) => void; setMessage: (v: string) => void }) {
@@ -1738,10 +1739,213 @@ export function AniAiAdmin({ data, commit, currentUser, setMessage }: { data: Ap
   return <div><div className="admin-section-head"><div><h2>Ani Ai</h2><p>MegaPlay-powered import agent. Add or update any anime by title — Ani Ai fetches metadata, characters, staff, posters, banners, and EVERY episode from MegaPlay automatically. OpenRouter is optional for free-form chat.</p></div><button className="btn-primary" onClick={save}>Save AI Settings</button></div><div className="site-settings-grid"><section className="admin-panel"><label className="field"><span>OpenRouter API key</span><input type="password" value={draft.openRouterKey} onChange={(e) => setDraft({ ...draft, openRouterKey: e.target.value })} placeholder="sk-or-... (optional — only needed for free-form chat)" /></label><label className="field"><span>OpenRouter AI model</span><input value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} placeholder="openai/gpt-4o-mini" /></label><label className="field"><span>System prompt</span><textarea value={draft.systemPrompt} onChange={(e) => setDraft({ ...draft, systemPrompt: e.target.value })} /></label><p className="muted"><strong>MegaPlay commands</strong> (no API key needed):<br/>• <code>add Naruto</code> — fetch metadata + characters + staff + every episode from MegaPlay<br/>• <code>add One Piece</code> — same, with sequel seasons if any<br/>• <code>update Solo Leveling</code> — re-probe MegaPlay for new episodes<br/>• <code>sync Demon Slayer</code> — alias for update<br/>• <code>update everything</code> — re-probe every anime in the library (founder-only)<br/>• <code>update all anime</code> — same as "update everything"<br/><br/><strong>AniList/MAL commands</strong> (no MegaPlay episodes):<br/>• <code>add 10 adventure anime</code>, <code>add anilist 21</code>, <code>add all anime from AniList and MAL</code></p></section><section className="admin-panel ai-panel"><div className="ai-chat">{messages.map((message, index) => <div key={index} className={`ai-message ${message.role} ${/^Done/i.test(message.content) ? "success" : ""}`}><strong>{message.role === "user" ? "You" : "Ani Ai"}</strong><p>{message.content}</p></div>)}</div><div className="ai-input-row"><input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void send(); }} placeholder="Try: add Naruto" /><button className="btn-primary" disabled={busy} onClick={send}>{busy ? "Working..." : "Send"}</button></div></section></div></div>;
 }
 
+// ─── Sponsor admin tab ──────────────────────────────────────────────────
+// Admin can configure full-screen sponsor banners that pop up on every site
+// open. Each sponsor has: a poster (static image OR animated gif/webp), a
+// link URL (where the user goes when they click the poster), a display
+// duration (how long the banner stays on screen — minimum 5 s), and an
+// optional active window (startAt / endAt). The SKIP button always appears
+// after 5 s; if displaySeconds > 5 the banner stays until either SKIP is
+// clicked or displaySeconds elapses.
+export function SponsorAdmin({ data, commit, setMessage }: { data: AppData; commit: (d: AppData) => void; setMessage: (v: string) => void }) {
+  const sponsors = Array.isArray(data.sponsors) ? data.sponsors : [];
+  const [editing, setEditing] = useState<Sponsor | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
+  const blankDraft: Sponsor = {
+    id: makeId("sponsor"),
+    title: "",
+    imageUrl: "",
+    linkUrl: "",
+    displaySeconds: 5,
+    startAt: undefined,
+    endAt: undefined,
+    enabled: true,
+    createdAt: new Date().toISOString(),
+  };
+  const [draft, setDraft] = useState<Sponsor>(blankDraft);
+
+  const saveDraft = () => {
+    if (!editing) return;
+    if (!editing.imageUrl?.trim()) { setMessage("Sponsor poster image URL is required."); return; }
+    if (!editing.linkUrl?.trim()) { setMessage("Sponsor link URL is required."); return; }
+    const cleaned: Sponsor = {
+      ...editing,
+      displaySeconds: Math.max(5, Number(editing.displaySeconds) || 5),
+    };
+    const exists = sponsors.some((s) => s.id === cleaned.id);
+    const nextSponsors = exists
+      ? sponsors.map((s) => (s.id === cleaned.id ? cleaned : s))
+      : [...sponsors, cleaned];
+    commit({ ...data, sponsors: nextSponsors });
+    setEditing(null);
+    setMessage(exists ? "Sponsor updated." : "Sponsor created.");
+  };
+
+  const addNew = () => {
+    const fresh = { ...blankDraft, id: makeId("sponsor"), createdAt: new Date().toISOString() };
+    setDraft(fresh);
+    setEditing(fresh);
+    setShowCreate(false);
+  };
+
+  const deleteSponsor = (sponsor: Sponsor) => {
+    if (!confirm(`Delete sponsor "${sponsor.title || "Untitled"}"? This cannot be undone.`)) return;
+    commit({ ...data, sponsors: sponsors.filter((s) => s.id !== sponsor.id) });
+    setMessage("Sponsor deleted.");
+  };
+
+  const toggleEnabled = (sponsor: Sponsor) => {
+    const updated = { ...sponsor, enabled: !sponsor.enabled };
+    commit({ ...data, sponsors: sponsors.map((s) => (s.id === sponsor.id ? updated : s)) });
+  };
+
+  // File upload handler — reads the selected image as a data URL so it can
+  // be embedded directly in the sponsor config. Works for static images
+  // (PNG/JPG/WebP) AND animated images (GIF / animated WebP) because we just
+  // store the file bytes verbatim.
+  const onFile = (file: File | undefined) => {
+    if (!file || !editing) return;
+    if (!/^image\//.test(file.type)) { setMessage("Please select an image file (PNG, JPG, WebP, or GIF)."); return; }
+    if (file.size > 8 * 1024 * 1024) { setMessage("Image is too large. Maximum 8MB."); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      setEditing({ ...editing, imageUrl: result });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  return <div>
+    <div className="admin-section-head">
+      <div>
+        <h2>Sponsor</h2>
+        <p>Full-screen sponsor banner that pops up on every site open. Upload a poster (static image or animated GIF/WebP), set a link, and choose how long it stays on screen. The SKIP button always appears after 5 seconds.</p>
+      </div>
+      <button className="btn-primary" onClick={addNew}>+ Add Sponsor</button>
+    </div>
+
+    {editing && (
+      <section className="admin-panel" style={{ marginBottom: 16, border: "1px solid var(--accent)" }}>
+        <h3>{sponsors.some((s) => s.id === editing.id) ? "Edit Sponsor" : "New Sponsor"}</h3>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
+          <label className="field"><span>Title (internal label)</span><input value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} placeholder="e.g. Summer Sale 2026" /></label>
+          <label className="field"><span>Link URL (click target)</span><input value={editing.linkUrl} onChange={(e) => setEditing({ ...editing, linkUrl: e.target.value })} placeholder="https://example.com/offer" /></label>
+          <label className="field"><span>Display duration (seconds, min 5)</span><input type="number" min={5} value={editing.displaySeconds} onChange={(e) => setEditing({ ...editing, displaySeconds: Math.max(5, Number(e.target.value) || 5) })} /></label>
+          <label className="field"><span>Active from (optional, Asia/Kolkata)</span><input type="datetime-local" value={editing.startAt ? toLocalInput(editing.startAt) : ""} onChange={(e) => setEditing({ ...editing, startAt: fromLocalInput(e.target.value) })} /></label>
+          <label className="field"><span>Active until (optional, Asia/Kolkata)</span><input type="datetime-local" value={editing.endAt ? toLocalInput(editing.endAt) : ""} onChange={(e) => setEditing({ ...editing, endAt: fromLocalInput(e.target.value) })} /></label>
+          <label className="field"><span>Enabled</span><select value={String(editing.enabled)} onChange={(e) => setEditing({ ...editing, enabled: e.target.value === "true" })}><option value="true">Enabled</option><option value="false">Disabled</option></select></label>
+        </div>
+        <div style={{ marginTop: 16, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+          <div>
+            <label className="field"><span>Poster image URL OR upload a file</span><input value={editing.imageUrl.startsWith("data:") ? "" : editing.imageUrl} onChange={(e) => setEditing({ ...editing, imageUrl: e.target.value })} placeholder="https://example.com/poster.gif" /></label>
+            <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={(e) => onFile(e.target.files?.[0])} style={{ marginTop: 8 }} />
+            {editing.imageUrl && <p className="muted" style={{ fontSize: 12, marginTop: 6 }}>{editing.imageUrl.startsWith("data:") ? "(Using uploaded image — embedded as data URL)" : "(Using URL)"}</p>}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", background: "#0a0a0a", border: "1px solid #333", borderRadius: 10, minHeight: 160, padding: 12 }}>
+            {editing.imageUrl
+              ? <img src={editing.imageUrl} alt="Sponsor preview" style={{ maxWidth: "100%", maxHeight: 220, objectFit: "contain", borderRadius: 6 }} />
+              : <span style={{ color: "#666", fontSize: 13 }}>Poster preview</span>}
+          </div>
+        </div>
+        <div style={{ marginTop: 12, display: "flex", gap: 8 }}>
+          <button className="btn-primary" onClick={saveDraft}>Save Sponsor</button>
+          <button className="btn-outline" onClick={() => setEditing(null)}>Cancel</button>
+        </div>
+      </section>
+    )}
+
+    {sponsors.length === 0 && !editing && (
+      <div className="empty-state" style={{ padding: 40, textAlign: "center", color: "#888" }}>
+        <p>No sponsors yet. Click "Add Sponsor" to create your first one.</p>
+      </div>
+    )}
+
+    {sponsors.length > 0 && (
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 16 }}>
+        {sponsors.map((sponsor) => {
+          const now = Date.now();
+          const startMs = sponsor.startAt ? new Date(sponsor.startAt).getTime() : -Infinity;
+          const endMs = sponsor.endAt ? new Date(sponsor.endAt).getTime() : Infinity;
+          const inWindow = now >= startMs && now <= endMs;
+          const status = !sponsor.enabled ? "Disabled" : !inWindow ? "Scheduled" : "Active";
+          const statusColor = !sponsor.enabled ? "#888" : !inWindow ? "#eab308" : "#4ade80";
+          return (
+            <div key={sponsor.id} className="admin-panel" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ aspectRatio: "16 / 9", background: "#0a0a0a", borderRadius: 8, overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                {sponsor.imageUrl
+                  ? <img src={sponsor.imageUrl} alt={sponsor.title} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                  : <span style={{ color: "#666", fontSize: 12 }}>No image</span>}
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong style={{ fontSize: 14 }}>{sponsor.title || "Untitled"}</strong>
+                <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 999, background: `${statusColor}22`, color: statusColor, fontWeight: 700 }}>{status}</span>
+              </div>
+              <div style={{ fontSize: 11, color: "#aaa", display: "flex", flexDirection: "column", gap: 2 }}>
+                <span>Duration: {sponsor.displaySeconds}s</span>
+                <span>Link: <a href={sponsor.linkUrl} target="_blank" rel="noreferrer" style={{ color: "#4ade80" }}>{sponsor.linkUrl?.slice(0, 40) || "—"}{sponsor.linkUrl && sponsor.linkUrl.length > 40 ? "…" : ""}</a></span>
+                {sponsor.startAt && <span>From: {formatIst(sponsor.startAt)}</span>}
+                {sponsor.endAt && <span>Until: {formatIst(sponsor.endAt)}</span>}
+              </div>
+              <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                <button className="btn-outline" style={{ flex: 1 }} onClick={() => setEditing(sponsor)}>Edit</button>
+                <button className="btn-outline" style={{ flex: 1 }} onClick={() => toggleEnabled(sponsor)}>{sponsor.enabled ? "Disable" : "Enable"}</button>
+                <button className="danger" onClick={() => deleteSponsor(sponsor)}>Delete</button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    )}
+  </div>;
+}
+
+// Convert ISO timestamp <-> <input type="datetime-local"> value (Asia/Kolkata).
+// We render the value in Asia/Kolkata so the admin sees their local time.
+function toLocalInput(iso: string): string {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    // Format: YYYY-MM-DDTHH:mm in Asia/Kolkata. Use Intl parts to avoid
+    // relying on the browser's own timezone.
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hour12: false,
+    }).formatToParts(d);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value || "";
+    return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}`;
+  } catch { return ""; }
+}
+function fromLocalInput(value: string): string | undefined {
+  if (!value) return undefined;
+  // The user typed the value in Asia/Kolkata local time. Construct a date
+  // as if it were UTC+5:30, then convert to ISO.
+  // value = "YYYY-MM-DDTHH:mm"
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value);
+  if (!m) return undefined;
+  const [, y, mo, d, h, mi] = m;
+  const fakeUtc = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi));
+  // Subtract 5h30m to get true UTC.
+  const trueUtc = fakeUtc - (5 * 60 + 30) * 60 * 1000;
+  return new Date(trueUtc).toISOString();
+}
+
 export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commit: (d: AppData) => void; currentUser: User | null }) {
   const roleOptions = editableRolesFor(currentUser?.role);
   const [draft, setDraft] = useState({ email: "", username: "", password: "", role: "free user" as User["role"] });
+  // Premium duration inputs for the "Create User" form. Only used when the
+  // selected role is "premium user".
+  const [createPremium, setCreatePremium] = useState({ days: 30, hours: 0, minutes: 0, seconds: 0 });
   const [editing, setEditing] = useState<User | null>(null);
+  // Premium duration inputs for the "Edit User" form. Pre-populated from the
+  // user's existing premiumExpiresAt (if any) so the admin sees what's left.
+  const [editPremium, setEditPremium] = useState({ days: 30, hours: 0, minutes: 0, seconds: 0 });
+  // Live "now" tick so countdown previews in the admin panel update every second.
+  const [nowTick, setNowTick] = useState(Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
   const [searchUser, setSearchUser] = useState("");
   // v12.4: Cache of user devices (IP/MAC per user). Keyed by user ID.
   // Loaded in the background when the Users tab is opened.
@@ -1749,21 +1953,72 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
   const [showCreate, setShowCreate] = useState(false);
   const canEditUser = (target: User) => !!currentUser && currentUser.id !== target.id && roleRank[currentUser.role] > roleRank[target.role];
   const canEditRole = (target: User) => canEditUser(target) && roleOptions.length > 0;
+
+  // Helper: build the final user object after a role change. When granting
+  // "premium user", stamp premiumGrantedAt = now and premiumExpiresAt = now +
+  // (days/hours/minutes/seconds). When changing to any other role, clear both
+  // fields. When re-saving an existing premium user without changing the
+  // role, preserve the existing timestamps unless the admin edited the
+  // duration inputs (in which case we re-stamp from now + new duration).
+  const applyRoleChange = (user: User, newRole: UserRole, duration: { days: number; hours: number; minutes: number; seconds: number }, prevUser: User | null): User => {
+    if (newRole === "premium user") {
+      const wasPremium = prevUser?.role === "premium user" && prevUser?.premiumExpiresAt;
+      // If the role was already premium AND the admin didn't change the
+      // duration (i.e. the duration inputs still add up to the previous
+      // remaining time), keep the existing timestamps. Otherwise re-stamp.
+      // Simplification: always re-stamp from now + duration when the admin
+      // clicks Save with a non-zero duration. If all fields are 0 AND the
+      // user was already premium, preserve the existing expiry.
+      const allZero = !duration.days && !duration.hours && !duration.minutes && !duration.seconds;
+      if (wasPremium && allZero) {
+        return { ...user, role: newRole };
+      }
+      return {
+        ...user,
+        role: newRole,
+        premiumGrantedAt: prevUser?.premiumGrantedAt || new Date().toISOString(),
+        premiumExpiresAt: computePremiumExpiry(duration.days, duration.hours, duration.minutes, duration.seconds),
+      };
+    }
+    // Non-premium role: clear premium fields.
+    return { ...user, role: newRole, premiumGrantedAt: undefined, premiumExpiresAt: undefined };
+  };
+
   const saveEdit = () => {
     if (!editing) return;
-    commit(withAudit({ ...data, users: data.users.map((user) => user.id === editing.id ? { ...editing, role: canEditRole(user) ? editing.role : user.role } : user) }, currentUser, "user:edit", editing.email, `Edited user ${editing.email}`));
+    const prevUser = data.users.find((u) => u.id === editing.id) ?? null;
+    const finalUser = canEditRole(editing)
+      ? applyRoleChange(editing, editing.role, editPremium, prevUser)
+      : { ...editing, role: prevUser?.role ?? editing.role };
+    commit(withAudit({ ...data, users: data.users.map((user) => user.id === finalUser.id ? finalUser : user) }, currentUser, "user:edit", finalUser.email, `Edited user ${finalUser.email}`));
     setEditing(null);
   };
   const addUser = async () => {
     if (!draft.email || !draft.password) return;
-    const user: User = { id: makeId("user"), email: draft.email, username: draft.username || draft.email.split("@")[0], role: roleOptions.includes(draft.role) ? draft.role : "free user", passwordHash: await sha256(draft.password), avatarUrl: gravatar(draft.email), watching: [], toWatch: [], watched: [], favorites: [], watchHistory: [] };
+    const role = roleOptions.includes(draft.role) ? draft.role : "free user";
+    const baseUser: User = { id: makeId("user"), email: draft.email, username: draft.username || draft.email.split("@")[0], role, passwordHash: await sha256(draft.password), avatarUrl: gravatar(draft.email), watching: [], toWatch: [], watched: [], favorites: [], watchHistory: [] };
+    const user = applyRoleChange(baseUser, role, createPremium, null);
     commit(withAudit({ ...data, users: [...data.users, user] }, currentUser, "user:create", user.email, `Created user ${user.email}`));
     setDraft({ email: "", username: "", password: "", role: "free user" });
+    setCreatePremium({ days: 30, hours: 0, minutes: 0, seconds: 0 });
     setShowCreate(false);
   };
   const deleteUser = (user: User) => {
     if (!canEditUser(user)) return;
     commit(withAudit({ ...data, users: data.users.filter((item) => item.id !== user.id) }, currentUser, "user:delete", user.email, `Deleted user ${user.email}`));
+  };
+  const beginEdit = (user: User) => {
+    setEditing({ ...user });
+    // Pre-populate the duration inputs. If the user is already premium with a
+    // future expiry, default the inputs to the *remaining* time. Otherwise
+    // default to 30 days.
+    if (user.role === "premium user" && user.premiumExpiresAt) {
+      const remainingMs = new Date(user.premiumExpiresAt).getTime() - Date.now();
+      const bd = breakdownDuration(remainingMs);
+      setEditPremium({ days: bd.days, hours: bd.hours, minutes: bd.minutes, seconds: bd.seconds });
+    } else {
+      setEditPremium({ days: 30, hours: 0, minutes: 0, seconds: 0 });
+    }
   };
   const visibleUsers = data.users.filter((user) => [user.username, user.email, user.fullName ?? ""].join(" ").toLowerCase().includes(searchUser.toLowerCase()));
 
@@ -1792,11 +2047,39 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
     return () => { alive = false; };
   }, [visibleUsers.map((u) => u.id).join(","), deviceCache === undefined]);
 
+  // Reusable inline UI for the days/hours/minutes/seconds duration picker.
+  // `value` / `onChange` is the {days,hours,minutes,seconds} tuple.
+  const DurationPicker = ({ value, onChange, disabled = false }: { value: { days: number; hours: number; minutes: number; seconds: number }; onChange: (v: { days: number; hours: number; minutes: number; seconds: number }) => void; disabled?: boolean }) => (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
+      <label className="field"><span>Days</span><input type="number" min={0} value={value.days} disabled={disabled} onChange={(e) => onChange({ ...value, days: Math.max(0, Number(e.target.value) || 0) })} /></label>
+      <label className="field"><span>Hours</span><input type="number" min={0} max={23} value={value.hours} disabled={disabled} onChange={(e) => onChange({ ...value, hours: Math.max(0, Math.min(23, Number(e.target.value) || 0)) })} /></label>
+      <label className="field"><span>Minutes</span><input type="number" min={0} max={59} value={value.minutes} disabled={disabled} onChange={(e) => onChange({ ...value, minutes: Math.max(0, Math.min(59, Number(e.target.value) || 0)) })} /></label>
+      <label className="field"><span>Seconds</span><input type="number" min={0} max={59} value={value.seconds} disabled={disabled} onChange={(e) => onChange({ ...value, seconds: Math.max(0, Math.min(59, Number(e.target.value) || 0)) })} /></label>
+    </div>
+  );
+
+  // Compute the "End at" preview for the create form.
+  const createEndAtIso = computePremiumExpiry(createPremium.days, createPremium.hours, createPremium.minutes, createPremium.seconds);
+  const createEndAtPreview = formatIst(createEndAtIso);
+  // Compute the "End at" preview for the edit form (now + editPremium).
+  const editEndAtIso = computePremiumExpiry(editPremium.days, editPremium.hours, editPremium.minutes, editPremium.seconds);
+  const editEndAtPreview = formatIst(editEndAtIso);
+  // For the edit form, if the user is already premium and the admin didn't
+  // touch the duration inputs, show the existing expiry instead.
+  const editingExistingPremium = editing?.role === "premium user" && editing?.premiumExpiresAt;
+  const editingAllZero = !editPremium.days && !editPremium.hours && !editPremium.minutes && !editPremium.seconds;
+  const editEffectiveExpiry = (editingExistingPremium && editingAllZero) ? editing!.premiumExpiresAt! : editEndAtIso;
+  const editEffectivePreview = formatIst(editEffectiveExpiry);
+  // Live countdown for the edit form (only when the user is currently premium
+  // and we're preserving the existing expiry).
+  const editCountdownMs = (editingExistingPremium && editingAllZero) ? (new Date(editing!.premiumExpiresAt!).getTime() - nowTick) : (new Date(editEndAtIso).getTime() - nowTick);
+  const editCountdown = breakdownDuration(editCountdownMs);
+
   return <div>
     <div className="admin-section-head">
       <div>
         <h2>Users</h2>
-        <p>Role edits follow the Founder/Co Founder/Owner/Admin/Staff permission ladder.</p>
+        <p>Role edits follow the Founder/Co Founder/Owner/Admin/Staff permission ladder. Premium users get a time-limited role — when the timer hits zero, they auto-revert to free user.</p>
       </div>
     </div>
     {/* Search + Create button row */}
@@ -1820,6 +2103,16 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
           <label className="field"><span>Password</span><input type="password" value={draft.password} onChange={(e) => setDraft({ ...draft, password: e.target.value })} /></label>
           <label className="field"><span>Role</span><select value={draft.role} onChange={(e) => setDraft({ ...draft, role: e.target.value as UserRole })}>{roleOptions.map((role) => <option key={role} value={role}>{roleLabel[role]}</option>)}</select></label>
         </div>
+        {draft.role === "premium user" && (
+          <div style={{ marginTop: 16, padding: 16, background: "rgba(212,175,55,.08)", border: "1px solid rgba(212,175,55,.4)", borderRadius: 10 }}>
+            <h4 style={{ margin: "0 0 8px", color: "#d4af37" }}>Premium duration</h4>
+            <p className="muted" style={{ margin: "0 0 12px", fontSize: 12 }}>Set how long this user keeps the premium role. After the timer hits zero, they auto-revert to free user.</p>
+            <DurationPicker value={createPremium} onChange={setCreatePremium} />
+            <div style={{ marginTop: 12, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 13 }}>
+              <span><strong style={{ color: "#d4af37" }}>Ends at:</strong> {createEndAtPreview || "—"}</span>
+            </div>
+          </div>
+        )}
         <div style={{ marginTop: 12, display: "flex", gap: 8 }}>
           <button className="btn-primary" onClick={addUser}>Add User</button>
           <button className="btn-outline" onClick={() => setShowCreate(false)}>Cancel</button>
@@ -1837,6 +2130,28 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
           <label className="field"><span>Full name</span><input value={editing.fullName ?? ""} onChange={(e) => setEditing({ ...editing, fullName: e.target.value })} disabled={!canEditUser(editing)} /></label>
           <label className="field"><span>Role</span><select value={editing.role} onChange={(e) => setEditing({ ...editing, role: e.target.value as UserRole })} disabled={!canEditRole(editing)}>{roleOptions.map((role) => <option key={role} value={role}>{roleLabel[role]}</option>)}</select></label>
         </div>
+        {editing.role === "premium user" && (
+          <div style={{ marginTop: 16, padding: 16, background: "rgba(212,175,55,.08)", border: "1px solid rgba(212,175,55,.4)", borderRadius: 10 }}>
+            <h4 style={{ margin: "0 0 8px", color: "#d4af37" }}>Premium time management</h4>
+            <p className="muted" style={{ margin: "0 0 12px", fontSize: 12 }}>
+              {editingExistingPremium
+                ? "This user is already premium. Adjust the duration below to extend or shorten — the new expiry is calculated from now. Leave all fields at 0 to keep the existing expiry unchanged."
+                : "Set how long this user keeps the premium role. After the timer hits zero, they auto-revert to free user."}
+            </p>
+            <DurationPicker value={editPremium} onChange={setEditPremium} disabled={!canEditRole(editing)} />
+            <div style={{ marginTop: 12, display: "flex", gap: 24, flexWrap: "wrap", fontSize: 13 }}>
+              {editingExistingPremium && (
+                <span><strong style={{ color: "#d4af37" }}>Given at:</strong> {formatIst(editing!.premiumGrantedAt) || "—"}</span>
+              )}
+              <span><strong style={{ color: "#d4af37" }}>End at:</strong> {editEffectivePreview || "—"}</span>
+              <span style={{ fontFamily: "monospace", color: editCountdownMs > 0 ? "#4ade80" : "#ef4444" }}>
+                {editCountdownMs > 0
+                  ? `⏳ ${String(editCountdown.days).padStart(2, "0")}d ${String(editCountdown.hours).padStart(2, "0")}h ${String(editCountdown.minutes).padStart(2, "0")}m ${String(editCountdown.seconds).padStart(2, "0")}s`
+                  : "Expired — will revert to free user on save"}
+              </span>
+            </div>
+          </div>
+        )}
         <div style={{ marginTop: 12, display: "flex", gap: 8 }}>
           <button className="btn-primary" onClick={saveEdit}>Save User</button>
           <button className="btn-outline" onClick={() => setEditing(null)}>Cancel</button>
@@ -1853,6 +2168,7 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
             <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>Username</th>
             <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>Email</th>
             <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>Role</th>
+            <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>Premium expiry</th>
             <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>IP</th>
             <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600 }}>MAC</th>
             <th style={{ padding: "10px 8px", color: "#888", fontWeight: 600, textAlign: "right" }}>Actions</th>
@@ -1860,10 +2176,15 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
         </thead>
         <tbody>
           {visibleUsers.length === 0 && (
-            <tr><td colSpan={7} style={{ padding: 24, textAlign: "center", color: "#666" }}>No users found.</td></tr>
+            <tr><td colSpan={8} style={{ padding: 24, textAlign: "center", color: "#666" }}>No users found.</td></tr>
           )}
           {visibleUsers.map((user) => {
             const dev = deviceCache[user.id] || { ip: "…", mac: "…" };
+            // Live countdown for premium users in the table.
+            const isPremium = user.role === "premium user" && user.premiumExpiresAt;
+            const remainingMs = isPremium ? (new Date(user.premiumExpiresAt!).getTime() - nowTick) : 0;
+            const cd = breakdownDuration(remainingMs);
+            const expired = isPremium && remainingMs <= 0;
             return (
               <tr key={user.id} style={{ borderBottom: "1px solid #1a1a1a" }}>
                 <td style={{ padding: "10px 8px" }}>
@@ -1878,10 +2199,22 @@ export function UsersAdmin({ data, commit, currentUser }: { data: AppData; commi
                   {/* v12.4: Keep role icons (crown, etc.) — only remove the verification icon */}
                   <RoleBadge role={user.role} verified={false} />
                 </td>
+                <td style={{ padding: "10px 8px", fontSize: 12 }}>
+                  {isPremium ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                      <span style={{ color: "#d4af37" }}>Ends: {formatIst(user.premiumExpiresAt)}</span>
+                      <span style={{ fontFamily: "monospace", color: expired ? "#ef4444" : "#4ade80" }}>
+                        {expired ? "Expired — reverting" : `${String(cd.days).padStart(2, "0")}d ${String(cd.hours).padStart(2, "0")}h ${String(cd.minutes).padStart(2, "0")}m ${String(cd.seconds).padStart(2, "0")}s`}
+                      </span>
+                    </div>
+                  ) : (
+                    <span style={{ color: "#666" }}>—</span>
+                  )}
+                </td>
                 <td style={{ padding: "10px 8px", fontFamily: "monospace", fontSize: 12, color: "#aaa" }}>{dev.ip}</td>
                 <td style={{ padding: "10px 8px", fontFamily: "monospace", fontSize: 12, color: "#aaa" }}>{dev.mac}</td>
                 <td style={{ padding: "10px 8px", textAlign: "right" }}>
-                  <button className="btn-outline" style={{ marginRight: 6 }} onClick={() => setEditing(user)}>Edit</button>
+                  <button className="btn-outline" style={{ marginRight: 6 }} onClick={() => beginEdit(user)}>Edit</button>
                   <button className="danger" disabled={!canEditUser(user)} onClick={() => deleteUser(user)}>Delete</button>
                 </td>
               </tr>

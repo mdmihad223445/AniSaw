@@ -5,11 +5,11 @@ import { QRCodeSVG } from "qrcode.react";
 import Cropper from "cropperjs";
 import "cropperjs/dist/cropper.css";
 import { cropAnimatedGif } from "./gifCrop";
-import type { AdsConfig, Anime, AnimeCredit, ApiPermission, AppData, Episode, EpisodeSource, LanguageOption, NewsArticle, Part, Season, SiteSettings, User, UserRole, AuditAction, UserDevice } from "./types";
+import type { AdsConfig, Anime, AnimeCredit, ApiPermission, AppData, Episode, EpisodeSource, LanguageOption, NewsArticle, Part, Season, SiteSettings, Sponsor, User, UserRole, AuditAction, UserDevice } from "./types";
 import { getSession, gravatar, makeId, saveData, seedData, setSession, sha256, verifySession, loginPersistent, logoutPersistent, listUserDevices, getClientIp, updateDeviceMac, getDeviceFingerprint, createDefaultData } from "./storage";
 
 export type Page = "home" | "catalog" | "news" | "collections" | "collectionView" | "profile" | "settings" | "anime" | "watch" | "article" | "admin" | "terms" | "sitemap" | "error";
-export type AdminTab = "dashboard" | "users" | "anime" | "add" | "news" | "hero" | "ads" | "database" | "discord" | "email" | "api" | "footer" | "termsAdmin" | "aniAi" | "site" | "audit" | "autoAdd";
+export type AdminTab = "dashboard" | "users" | "anime" | "add" | "news" | "hero" | "ads" | "sponsor" | "database" | "discord" | "email" | "api" | "footer" | "termsAdmin" | "aniAi" | "site" | "audit" | "autoAdd";
 export type Modal = "login" | "signup" | "collection" | "saveCollection" | null;
 
 export type BeforeInstallPromptEvent = Event & {
@@ -452,6 +452,7 @@ export const adminPathForTab: Record<AdminTab, string> = {
   news: "/admin/news",
   hero: "/admin/hero",
   ads: "/admin/ads",
+  sponsor: "/admin/sponsor",
   database: "/admin/database",
   discord: "/admin/discord",
   email: "/admin/email",
@@ -472,6 +473,7 @@ export const adminTabFromPath = (path = window.location.pathname): AdminTab => {
   if (slug === "terms") return "termsAdmin";
   if (["logs", "audit"].includes(slug)) return "audit";
   if (slug === "site") return "site";
+  if (slug === "sponsor") return "sponsor";
   if (["auto-add", "autoadd", "auto-add-anime"].includes(slug)) return "autoAdd";
   if (slug in adminPathForTab) return slug as AdminTab;
   return "dashboard";
@@ -480,6 +482,54 @@ export const adminTabFromPath = (path = window.location.pathname): AdminTab => {
 export const canBypassAds = (role?: UserRole) => !!role && roleRank[role] >= roleRank["premium user"];
 export const canUseAdmin = (role?: UserRole) => !!role && roleRank[role] >= roleRank.staff;
 export const canManageApis = (role?: UserRole) => !!role && roleRank[role] >= roleRank.admin;
+
+// ─── Premium role time helpers ───────────────────────────────────────
+// All times are stored as ISO UTC strings in the DB. The admin UI and the
+// user profile render them in Asia/Kolkata (IST, UTC+5:30) per the site
+// owner's request. These helpers centralise the formatting so every screen
+// shows the same timezone.
+
+export const KOLKATA_TZ = "Asia/Kolkata";
+
+// Format an ISO timestamp as "DD MMM YYYY, hh:mm:ss AM/PM IST" in Asia/Kolkata.
+// Returns "" for falsy/invalid input.
+export function formatIst(iso?: string | null): string {
+  if (!iso) return "";
+  const ms = new Date(iso).getTime();
+  if (!Number.isFinite(ms)) return "";
+  try {
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone: KOLKATA_TZ,
+      day: "2-digit", month: "short", year: "numeric",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+      hour12: true,
+      timeZoneName: "short",
+    }).format(new Date(ms));
+  } catch {
+    return String(iso);
+  }
+}
+
+// Decompose a millisecond duration into days / hours / minutes / seconds.
+// Used by the admin "grant premium" preview AND by the live countdown on
+// the user profile. Negative durations clamp to all-zeros.
+export function breakdownDuration(ms: number): { days: number; hours: number; minutes: number; seconds: number } {
+  const clamped = Math.max(0, Math.floor(ms));
+  const days = Math.floor(clamped / 86_400_000);
+  const hours = Math.floor((clamped % 86_400_000) / 3_600_000);
+  const minutes = Math.floor((clamped % 3_600_000) / 60_000);
+  const seconds = Math.floor((clamped % 60_000) / 1000);
+  return { days, hours, minutes, seconds };
+}
+
+// Build an ISO timestamp `days/hours/minutes/seconds` from now.
+export function computePremiumExpiry(days: number, hours: number, minutes: number, seconds: number): string {
+  const ms = (Math.max(0, Number(days) || 0)) * 86_400_000
+           + (Math.max(0, Number(hours) || 0)) * 3_600_000
+           + (Math.max(0, Number(minutes) || 0)) * 60_000
+           + (Math.max(0, Number(seconds) || 0)) * 1000;
+  return new Date(Date.now() + ms).toISOString();
+}
 export const editableRolesFor = (role?: UserRole): UserRole[] => {
   if (role === "founder") return ["founder", "co-founder", "owner", "admin", "staff", "premium user", "free user"];
   if (role === "co-founder") return ["owner", "admin", "staff", "premium user", "free user"];
@@ -1223,4 +1273,138 @@ export function planIdFromQuota(quotaBytes: number): string {
   if (match) return match.id;
   // Legacy custom value (e.g. old 1 GB default) -> show as custom
   return "custom";
+}
+
+// ─── Sponsor overlay ──────────────────────────────────────────────────
+// Full-screen sponsor banner that pops up when a user opens the site. The
+// banner stays on screen for `sponsor.displaySeconds` seconds (min 5). After
+// 5 seconds the SKIP button appears; clicking SKIP (or waiting out the full
+// duration) dismisses the banner. Clicking the poster itself opens
+// `sponsor.linkUrl` in a new tab. The overlay picks ONE sponsor at a time
+// (the first enabled & in-window sponsor) and only shows on a fresh site
+// open — not on every in-app navigation. We track "already shown in this
+// page load" via a sessionStorage flag so a single session doesn't get
+// spammed, but a brand-new tab / window reload will always re-trigger it.
+//
+// Static images (PNG/JPG/WebP) AND animated images (GIF / animated WebP)
+// are both supported — we just use <img> which renders both natively.
+const SPONSOR_SESSION_KEY = "anisaw:sponsor-shown";
+
+function pickActiveSponsor(sponsors: Sponsor[]): Sponsor | null {
+  if (!Array.isArray(sponsors) || sponsors.length === 0) return null;
+  const now = Date.now();
+  const active = sponsors.filter((s) => {
+    if (!s.enabled) return false;
+    if (!s.imageUrl || !s.linkUrl) return false;
+    const startMs = s.startAt ? new Date(s.startAt).getTime() : -Infinity;
+    const endMs = s.endAt ? new Date(s.endAt).getTime() : Infinity;
+    return now >= startMs && now <= endMs;
+  });
+  return active[0] ?? null;
+}
+
+export function SponsorOverlay({ sponsors }: { sponsors: Sponsor[] }) {
+  const [active, setActive] = useState<Sponsor | null>(() => {
+    // Only show once per browser session (per tab focus). If the user
+    // navigates back to the home page within the same session, we don't
+    // re-trigger. But a brand-new tab / window reload always shows it.
+    try {
+      if (sessionStorage.getItem(SPONSOR_SESSION_KEY) === "1") return null;
+    } catch { /* ignore */ }
+    return pickActiveSponsor(sponsors);
+  });
+  const [elapsed, setElapsed] = useState(0); // seconds since overlay appeared
+  const [closing, setClosing] = useState(false);
+
+  // Mark "shown" the moment we decide to display, so subsequent renders /
+  // navigation within the same tab don't re-trigger.
+  useEffect(() => {
+    if (active) {
+      try { sessionStorage.setItem(SPONSOR_SESSION_KEY, "1"); } catch { /* ignore */ }
+    }
+  }, [active]);
+
+  // Tick every second so we can both (a) reveal the SKIP button after 5 s
+  // and (b) auto-dismiss after displaySeconds.
+  useEffect(() => {
+    if (!active) return;
+    const t = window.setInterval(() => {
+      setElapsed((prev) => {
+        const next = prev + 1;
+        const max = Math.max(5, Number(active.displaySeconds) || 5);
+        if (next >= max) {
+          // Auto-dismiss.
+          handleClose();
+          return max;
+        }
+        return next;
+      });
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [active]);
+
+  // Reset when the active sponsor changes (e.g. admin updates config while
+  // the user has the page open).
+  useEffect(() => {
+    if (!active) return;
+    setElapsed(0);
+    setClosing(false);
+  }, [active?.id]);
+
+  // If the sponsors list changes and we're not currently showing anything,
+  // re-evaluate (admin may have just added a sponsor).
+  useEffect(() => {
+    if (active) return;
+    try {
+      if (sessionStorage.getItem(SPONSOR_SESSION_KEY) === "1") return;
+    } catch { /* ignore */ }
+    const next = pickActiveSponsor(sponsors);
+    if (next) setActive(next);
+  }, [sponsors, active]);
+
+  function handleClose() {
+    setClosing(true);
+    // Wait for the fade-out animation before unmounting.
+    window.setTimeout(() => setActive(null), 220);
+  }
+
+  function handlePosterClick() {
+    if (!active) return;
+    try { window.open(active.linkUrl, "_blank", "noopener,noreferrer"); } catch { /* ignore */ }
+    handleClose();
+  }
+
+  if (!active) return null;
+  const skipReady = elapsed >= 5;
+  const max = Math.max(5, Number(active.displaySeconds) || 5);
+  const progressPct = Math.min(100, (elapsed / max) * 100);
+
+  return (
+    <div className={`sponsor-overlay${closing ? " closing" : ""}`} role="dialog" aria-modal="true">
+      <div className="sponsor-overlay-backdrop" onClick={handleClose} />
+      <div className="sponsor-overlay-card">
+        <button
+          className="sponsor-poster-btn"
+          onClick={handlePosterClick}
+          aria-label={`Open ${active.title || "sponsor"} link`}
+          title={active.title || "Visit our sponsor"}
+        >
+          <img
+            src={active.imageUrl}
+            alt={active.title || "Sponsor"}
+            className="sponsor-poster-img"
+            draggable={false}
+          />
+        </button>
+        <div className="sponsor-progress-track" aria-hidden="true">
+          <div className="sponsor-progress-bar" style={{ width: `${progressPct}%` }} />
+        </div>
+        {skipReady ? (
+          <button className="sponsor-skip-btn" onClick={handleClose}>Skip ›</button>
+        ) : (
+          <div className="sponsor-skip-countdown">Skip in {5 - elapsed}s</div>
+        )}
+      </div>
+    </div>
+  );
 }

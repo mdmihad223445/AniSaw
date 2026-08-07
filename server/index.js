@@ -304,12 +304,51 @@ async function initSchema() {
       version INTEGER PRIMARY KEY,
       applied_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`,
+    // ─── Sponsors ───────────────────────────────────────────────────────
+    // Admin-configured full-screen sponsor banners. See Sponsor type in
+    // src/types.ts. The banner overlay is rendered by SponsorOverlay in
+    // App.tsx; it pops up on every fresh site open, displays the poster
+    // (static image OR animated gif/webp) for `display_seconds`, shows a
+    // SKIP button after 5 s, and routes clicks to `link_url`.
+    `CREATE TABLE IF NOT EXISTS sponsors (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL DEFAULT '',
+      link_url TEXT NOT NULL DEFAULT '',
+      display_seconds INTEGER NOT NULL DEFAULT 5,
+      start_at TEXT,
+      end_at TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_sponsors_enabled ON sponsors (enabled)`,
     `INSERT OR IGNORE INTO schema_version (version) VALUES (14)`
   ];
   for (const sql of stmts) {
     try { await client.execute(sql); } catch (err) {
       console.warn("[AniSaw schema] skipped statement:", err?.message || err);
     }
+  }
+
+  // -----------------------------------------------------------------------
+  //  Premium-role migration: add premium_granted_at + premium_expires_at
+  //  columns to the users table for installs created before this feature
+  //  shipped. Both columns are nullable TEXT (ISO timestamps).
+  // -----------------------------------------------------------------------
+  try {
+    const userCols = await client.execute("PRAGMA table_info(users)");
+    const userColNames = new Set(userCols.rows.map((r) => r.name));
+    if (!userColNames.has("premium_granted_at")) {
+      await client.execute("ALTER TABLE users ADD COLUMN premium_granted_at TEXT");
+      console.log("[AniSaw schema] added column users.premium_granted_at");
+    }
+    if (!userColNames.has("premium_expires_at")) {
+      await client.execute("ALTER TABLE users ADD COLUMN premium_expires_at TEXT");
+      console.log("[AniSaw schema] added column users.premium_expires_at");
+    }
+  } catch (err) {
+    console.warn("[AniSaw schema] premium columns migration skipped:", err?.message || err);
   }
 
   // -----------------------------------------------------------------------
@@ -403,7 +442,7 @@ async function readStoredData() {
 // Reconstruct AppData from the normalized tables.
 async function readFromTables(client) {
   const [animesRes, usersRes, collectionsRes, newsRes, apiKeysRes,
-         adLogsRes, auditLogsRes, unlocksRes, appmetaRes] = await Promise.all([
+         adLogsRes, auditLogsRes, unlocksRes, appmetaRes, sponsorsRes] = await Promise.all([
     client.execute("SELECT * FROM animes ORDER BY title"),
     client.execute("SELECT * FROM users ORDER BY created_at"),
     client.execute("SELECT * FROM collections ORDER BY title"),
@@ -413,6 +452,7 @@ async function readFromTables(client) {
     client.execute("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 500"),
     client.execute("SELECT * FROM unlocks ORDER BY unlocked_at DESC"),
     client.execute("SELECT key, value FROM appmeta"),
+    client.execute("SELECT * FROM sponsors ORDER BY created_at DESC").catch(() => ({ rows: [] })),
   ]);
 
   const meta = {};
@@ -420,11 +460,44 @@ async function readFromTables(client) {
     try { meta[String(row.key)] = JSON.parse(String(row.value)); } catch {}
   }
 
+  // ─── Premium expiry enforcement ─────────────────────────────────────
+  // Auto-revert any "premium user" whose premiumExpiresAt has passed back
+  // to "free user". This runs on every read so expiry fires server-side
+  // even if the user never logs in. We collect the IDs that need updating
+  // and persist the change in a single batch after assembling the response.
+  const nowMs = Date.now();
+  const expiredIds = [];
+  const users = usersRes.rows.map(parseUserRow).map((u) => {
+    if (u.role === "premium user" && u.premiumExpiresAt) {
+      const expMs = new Date(u.premiumExpiresAt).getTime();
+      if (Number.isFinite(expMs) && expMs <= nowMs) {
+        expiredIds.push(u.id);
+        return { ...u, role: "free user", premiumGrantedAt: undefined, premiumExpiresAt: undefined };
+      }
+    }
+    return u;
+  });
+  if (expiredIds.length > 0) {
+    try {
+      await client.batch(
+        expiredIds.map((id) => ({
+          sql: `UPDATE users SET role = 'free user', premium_granted_at = NULL, premium_expires_at = NULL, updated_at = ? WHERE id = ?`,
+          args: [new Date().toISOString(), id],
+        })),
+        "write"
+      );
+      console.log(`[AniSaw] Premium expired for ${expiredIds.length} user(s); reverted to free user.`);
+    } catch (err) {
+      console.warn("[AniSaw] Failed to persist premium expiry:", err?.message || err);
+    }
+  }
+
   return {
     animes: animesRes.rows.map(parseAnimeRow),
-    users: usersRes.rows.map(parseUserRow),
+    users,
     collections: collectionsRes.rows.map(parseCollectionRow),
     news: newsRes.rows.map(parseNewsRow),
+    sponsors: sponsorsRes.rows.map(parseSponsorRow),
     apiKeys: apiKeysRes.rows.map(parseApiKeyRow),
     adLogs: adLogsRes.rows.map(parseAdLogRow),
     auditLogs: auditLogsRes.rows.map(parseAuditLogRow),
@@ -497,6 +570,22 @@ function parseUserRow(r) {
     watchHistory: safeJson(r.watch_history, []),
     following: safeJson(r.following, []),
     followers: safeJson(r.followers, []),
+    premiumGrantedAt: r.premium_granted_at || undefined,
+    premiumExpiresAt: r.premium_expires_at || undefined,
+  };
+}
+
+function parseSponsorRow(r) {
+  return {
+    id: String(r.id || ""),
+    title: String(r.title || ""),
+    imageUrl: String(r.image_url || ""),
+    linkUrl: String(r.link_url || ""),
+    displaySeconds: Number(r.display_seconds) || 5,
+    startAt: r.start_at || undefined,
+    endAt: r.end_at || undefined,
+    enabled: Boolean(r.enabled),
+    createdAt: String(r.created_at || ""),
   };
 }
 
@@ -588,18 +677,20 @@ async function writeToTables(client, data) {
   const users  = Array.isArray(data?.users)  ? data.users  : [];
   const collections = Array.isArray(data?.collections) ? data.collections : [];
   const news = Array.isArray(data?.news) ? data.news : [];
+  const sponsors = Array.isArray(data?.sponsors) ? data.sponsors : [];
   const apiKeys = Array.isArray(data?.apiKeys) ? data.apiKeys : [];
   const adLogs = Array.isArray(data?.adLogs) ? data.adLogs : [];
   const auditLogs = Array.isArray(data?.auditLogs) ? data.auditLogs : [];
   const unlocks = Array.isArray(data?.unlocks) ? data.unlocks : [];
 
-  const [exAnimes, exUsers, exColl, exNews, exApi, exUnlock] = await Promise.all([
+  const [exAnimes, exUsers, exColl, exNews, exApi, exUnlock, exSponsors] = await Promise.all([
     client.execute("SELECT id FROM animes"),
     client.execute("SELECT id FROM users"),
     client.execute("SELECT id FROM collections"),
     client.execute("SELECT id FROM news"),
     client.execute("SELECT id FROM api_keys"),
     client.execute("SELECT id FROM unlocks"),
+    client.execute("SELECT id FROM sponsors").catch(() => ({ rows: [] })),
   ]);
 
   const inAnimeIds  = new Set(animes.map(a => String(a.id ?? "")));
@@ -608,6 +699,7 @@ async function writeToTables(client, data) {
   const inNewsIds   = new Set(news.map(n => String(n.id ?? "")));
   const inApiIds    = new Set(apiKeys.map(k => String(k.id ?? "")));
   const inUnlockIds = new Set(unlocks.map(u => String(u.id ?? "")));
+  const inSponsorIds = new Set(sponsors.map(s => String(s.id ?? "")));
 
   // v16 CRITICAL FIX: Do NOT auto-delete anime that are missing from the
   // incoming list.  The Auto Add Anime background importer adds anime
@@ -628,6 +720,7 @@ async function writeToTables(client, data) {
   const delNews    = exNews.rows.filter(r => !inNewsIds.has(String(r.id))).map(r => String(r.id));
   const delApi     = exApi.rows.filter(r => !inApiIds.has(String(r.id))).map(r => String(r.id));
   const delUnlock  = exUnlock.rows.filter(r => !inUnlockIds.has(String(r.id))).map(r => String(r.id));
+  const delSponsors = exSponsors.rows.filter(r => !inSponsorIds.has(String(r.id))).map(r => String(r.id));
 
   const batch = [];
 
@@ -690,8 +783,9 @@ async function writeToTables(client, data) {
     batch.push({
       sql: `INSERT INTO users (id, custom_id, email, username, full_name, role, password_hash,
               email_verified, two_factor_enabled, two_factor_secret, avatar_url, banner_url, banner_size,
-              watching, to_watch, watched, favorites, watch_history, following, followers, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              watching, to_watch, watched, favorites, watch_history, following, followers,
+              premium_granted_at, premium_expires_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               custom_id=excluded.custom_id, email=excluded.email, username=excluded.username,
               full_name=excluded.full_name, role=excluded.role, password_hash=excluded.password_hash,
@@ -700,7 +794,9 @@ async function writeToTables(client, data) {
               banner_url=excluded.banner_url, banner_size=excluded.banner_size,
               watching=excluded.watching, to_watch=excluded.to_watch, watched=excluded.watched,
               favorites=excluded.favorites, watch_history=excluded.watch_history,
-              following=excluded.following, followers=excluded.followers, updated_at=excluded.updated_at`,
+              following=excluded.following, followers=excluded.followers,
+              premium_granted_at=excluded.premium_granted_at, premium_expires_at=excluded.premium_expires_at,
+              updated_at=excluded.updated_at`,
       args: [
         String(u.id ?? ""), String(u.customId ?? ""), String(u.email ?? "").toLowerCase(),
         String(u.username ?? ""), u.fullName ?? null, String(u.role ?? "free user"),
@@ -709,7 +805,7 @@ async function writeToTables(client, data) {
         JSON.stringify(u.watching ?? []), JSON.stringify(u.toWatch ?? []),
         JSON.stringify(u.watched ?? []), JSON.stringify(u.favorites ?? []),
         JSON.stringify(u.watchHistory ?? []), JSON.stringify(u.following ?? []),
-        JSON.stringify(u.followers ?? []), now
+        JSON.stringify(u.followers ?? []), u.premiumGrantedAt ?? null, u.premiumExpiresAt ?? null, now
       ]
     });
   }
@@ -742,6 +838,29 @@ async function writeToTables(client, data) {
       args: [
         String(n.id ?? ""), String(n.title ?? ""), n.time ?? null,
         n.image ?? null, JSON.stringify(n.body ?? []), n.pinned ? 1 : 0, now
+      ]
+    });
+  }
+
+  // --- Sponsors ---
+  // Full-screen sponsor overlay posters managed from the admin "Sponsor" tab.
+  // imageUrl may be a static image (PNG/JPG/WebP) OR an animated GIF / animated
+  // WebP — the overlay just uses <img> which renders both. displaySeconds is
+  // clamped to a minimum of 5 (the SKIP button only appears after 5 s anyway).
+  for (const id of delSponsors) batch.push({ sql: "DELETE FROM sponsors WHERE id = ?", args: [id] });
+  for (const s of sponsors) {
+    batch.push({
+      sql: `INSERT INTO sponsors (id, title, image_url, link_url, display_seconds, start_at, end_at, enabled, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              title=excluded.title, image_url=excluded.image_url, link_url=excluded.link_url,
+              display_seconds=excluded.display_seconds, start_at=excluded.start_at, end_at=excluded.end_at,
+              enabled=excluded.enabled, updated_at=excluded.updated_at`,
+      args: [
+        String(s.id ?? ""), String(s.title ?? ""), String(s.imageUrl ?? ""),
+        String(s.linkUrl ?? ""), Math.max(5, Number(s.displaySeconds) || 5),
+        s.startAt ?? null, s.endAt ?? null, s.enabled ? 1 : 0,
+        String(s.createdAt ?? now), now
       ]
     });
   }
@@ -1070,7 +1189,12 @@ const mime = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg"
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2"
 };
 
 function discordMessage(config, sample = {}) {

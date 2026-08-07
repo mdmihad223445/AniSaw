@@ -6,7 +6,7 @@ import {
   withCacheBust, validUsername, generateUserId,
   type Page, type Modal, type BeforeInstallPromptEvent,
   Nav, Footer, AuthModal, CollectionModal, SaveToCollectionModal,
-  EmptyContent, NoAdminAccess,
+  EmptyContent, NoAdminAccess, SponsorOverlay,
 } from "./shared";
 import { Home } from "./pages/Home";
 import { Catalog } from "./pages/Catalog";
@@ -41,7 +41,7 @@ export default function App() {
     // No cache — return a minimal default so the page renders immediately
     // (empty animes, default settings). seedData() will fill in real data.
     return {
-      animes: [], users: [], collections: [], news: [],
+      animes: [], users: [], collections: [], news: [], sponsors: [],
       apiKeys: [], adLogs: [], auditLogs: [], unlocks: [],
       settings: {
         siteName: "Anisaw", siteNameColor: "#ffffff", accentColor: "#4ade80",
@@ -81,7 +81,6 @@ export default function App() {
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [animeToSave, setAnimeToSave] = useState("");
   const [smartSearchOpen, setSmartSearchOpen] = useState(false);
-  const manifestUrlRef = useRef("");
   // v16 FIX: Track whether the initial data fetch from the server has
   // completed. While this is true AND animes is empty, we show a minimal
   // loading indicator instead of "No anime added yet" — that empty-state
@@ -215,38 +214,46 @@ export default function App() {
     document.title = data.settings.siteName || "Anisaw";
     document.documentElement.style.setProperty("--accent", data.settings.accentColor || "#4ade80");
     document.querySelector("meta[name='theme-color']")?.setAttribute("content", data.settings.accentColor || "#4ade80");
+    // Update the standard favicon (always present from index.html). We do
+    // NOT use a blob: URL for the favicon because some browsers refuse to
+    // load favicons from blob: URLs on subsequent page loads.
     let favicon = document.querySelector<HTMLLinkElement>("link[rel='icon']");
     if (!favicon) {
       favicon = document.createElement("link");
       favicon.rel = "icon";
       document.head.appendChild(favicon);
     }
-    const iconUrl = data.settings.appIconUrl || data.settings.faviconUrl || "/pwa-icon.svg";
-    favicon.href = withCacheBust(data.settings.faviconUrl || iconUrl || "/favicon.ico");
-    let manifestLink = document.querySelector<HTMLLinkElement>("link[rel='manifest']");
-    if (!manifestLink) {
-      manifestLink = document.createElement("link");
-      manifestLink.rel = "manifest";
-      document.head.appendChild(manifestLink);
+    const settingsFavicon = data.settings.faviconUrl || data.settings.appIconUrl;
+    favicon.href = settingsFavicon ? withCacheBust(settingsFavicon) : "/favicon.ico";
+
+    // Apple touch icon — also update if the admin set a custom app icon.
+    const iconUrl = data.settings.appIconUrl || data.settings.faviconUrl || "/apple-touch-icon.png";
+    let appleTouch = document.querySelector<HTMLLinkElement>("link[rel='apple-touch-icon']");
+    if (!appleTouch) {
+      appleTouch = document.createElement("link");
+      appleTouch.rel = "apple-touch-icon";
+      document.head.appendChild(appleTouch);
     }
-    if (manifestUrlRef.current) URL.revokeObjectURL(manifestUrlRef.current);
-    manifestUrlRef.current = URL.createObjectURL(new Blob([JSON.stringify({
-      name: data.settings.siteName || "Anisaw",
-      short_name: data.settings.siteName || "Anisaw",
-      description: `${data.settings.siteName || "Anisaw"} anime streaming app`,
-      id: "/",
-      start_url: "/?pwa=1",
-      scope: "/",
-      display: "standalone",
-      display_override: ["standalone", "window-controls-overlay", "browser"],
-      background_color: "#0a0a0a",
-      theme_color: data.settings.accentColor || "#4ade80",
-      icons: [
-        { src: iconUrl, sizes: "192x192", type: iconUrl.endsWith(".svg") ? "image/svg+xml" : "image/png", purpose: "any" },
-        { src: iconUrl, sizes: "512x512", type: iconUrl.endsWith(".svg") ? "image/svg+xml" : "image/png", purpose: "any maskable" }
-      ]
-    })], { type: "application/manifest+json" }));
-    manifestLink.href = manifestUrlRef.current;
+    appleTouch.href = iconUrl;
+
+    // v15: PWA manifest is now served from the STATIC /manifest.webmanifest
+    // file (configured in index.html). We intentionally do NOT replace it
+    // with a blob: URL anymore — a blob: manifest URL breaks PWA
+    // installability on several browsers (the manifest URL changes on every
+    // render, and Chrome's installability check requires a stable manifest
+    // URL). The site name + theme color are kept in sync via the meta tags
+    // above + the dynamic <title> below.
+    if (data.settings.siteName) {
+      document.title = `${data.settings.siteName} - Anime Streaming`;
+      const appleTitleMeta = document.querySelector("meta[name='apple-mobile-web-app-title']");
+      appleTitleMeta?.setAttribute("content", data.settings.siteName);
+      const appNameMeta = document.querySelector("meta[name='application-name']");
+      appNameMeta?.setAttribute("content", data.settings.siteName);
+    }
+
+    // Force the SW to check for updates whenever settings change (so an
+    // admin who changes the accent color sees the new theme on the next
+    // load without needing to refresh twice).
     navigator.serviceWorker?.getRegistration().then((registration) => registration?.update()).catch(() => {});
   }, [data]);
 
@@ -298,10 +305,6 @@ export default function App() {
     document.body.classList.toggle("hide-rating-badge", !s.showRatingBadge);
     document.body.classList.toggle("hide-year-on-cards", !s.showYearOnCards);
   }, [data]);
-
-  useEffect(() => () => {
-    if (manifestUrlRef.current) URL.revokeObjectURL(manifestUrlRef.current);
-  }, []);
 
   useEffect(() => {
     const onBeforeInstallPrompt = (event: Event) => {
@@ -514,14 +517,33 @@ export default function App() {
   }
 
   async function installApp() {
-    if (!installPrompt) {
-      setMessage("Install is available from your browser menu after the app is ready.");
+    // v15: PWA install handler — works on Chrome / Edge / Android / desktop
+    // via the deferred `beforeinstallprompt` event. On iOS Safari there is
+    // no such event, so we detect iOS and show a one-time instruction toast
+    // telling the user to use Share → Add to Home Screen.
+    if (installPrompt) {
+      try {
+        await installPrompt.prompt();
+        const choice = await installPrompt.userChoice;
+        setInstallPrompt(null);
+        setMessage(choice.outcome === "accepted" ? "App install started." : "Install canceled.");
+      } catch {
+        setMessage("Install was blocked by the browser. Try again from the browser menu (⋮ or ⌘).");
+      }
       return;
     }
-    await installPrompt.prompt();
-    const choice = await installPrompt.userChoice;
-    setInstallPrompt(null);
-    setMessage(choice.outcome === "accepted" ? "App install started." : "Install canceled.");
+    // No deferred prompt — detect iOS Safari and show instructions.
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const isStandalone = window.matchMedia("(display-mode: standalone)").matches || (navigator as any).standalone === true;
+    if (isIOS && !isStandalone) {
+      setMessage("On iOS: tap the Share icon (⎋) at the bottom of Safari, then choose \"Add to Home Screen\" to install Anisaw.");
+      return;
+    }
+    if (isStandalone) {
+      setMessage("Anisaw is already installed — you're running the app right now.");
+      return;
+    }
+    setMessage("Install is available from your browser menu (⋮ or ⌘) → \"Install Anisaw\" / \"Add to Home Screen\".");
   }
 
   function openSaveCollection(animeId: string) {
@@ -546,6 +568,7 @@ export default function App() {
 
   return (
     <>
+      <SponsorOverlay sponsors={data.sponsors || []} />
       <Nav page={page} go={go} search={search} setSearch={setSearch} smartResults={smartResults} smartSearchOpen={smartSearchOpen} setSmartSearchOpen={setSmartSearchOpen} user={currentUser} settings={data.settings} installApp={installApp} openModal={setModal} logout={logout} />
       {message && <button key={toastId} className={/wrong|failed|fail|canceled|cancelled|locked|early|error|invalid|cannot|denied|not authenticated|not found|too many|rate limit|too large|upgrade required/i.test(message) ? "toast error" : "toast success"} onClick={() => setRawMessage("")}>{message}</button>}
       <main>

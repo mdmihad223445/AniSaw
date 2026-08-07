@@ -2447,3 +2447,102 @@ button.site-preview { padding: 0; color: inherit; text-align: left; cursor: poin
   .auto-add-log-scroll { height: 280px; }
   .auto-add-summary-row { gap: 12px; }
 }
+
+/* ─── Sponsor overlay ──────────────────────────────────────────────────
+   Full-screen sponsor banner shown for ~5s on every fresh site open.
+   Static image OR animated GIF/WebP both work (we just use <img>).
+   Skip button appears after 5s. Clicking the poster opens the link. */
+.sponsor-overlay {
+  position: fixed; inset: 0; z-index: 9999;
+  display: flex; align-items: center; justify-content: center;
+  animation: sponsor-fade-in .22s ease-out;
+}
+.sponsor-overlay.closing { animation: sponsor-fade-out .22s ease-in forwards; }
+.sponsor-overlay-backdrop {
+  position: absolute; inset: 0;
+  background: rgba(0, 0, 0, .82);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.sponsor-overlay-card {
+  position: relative; z-index: 1;
+  display: flex; flex-direction: column; align-items: center; gap: 14px;
+  padding: 18px;
+  max-width: min(92vw, 720px);
+  animation: sponsor-pop-in .35s cubic-bezier(.2,.9,.3,1.2);
+}
+@keyframes sponsor-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes sponsor-fade-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes sponsor-pop-in {
+  from { transform: scale(.88) translateY(20px); opacity: 0; }
+  to { transform: scale(1) translateY(0); opacity: 1; }
+}
+.sponsor-poster-btn {
+  background: transparent; border: 0; padding: 0; margin: 0;
+  cursor: pointer; outline: none;
+  border-radius: 14px; overflow: hidden;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, .65), 0 0 0 1px rgba(255,255,255,.06);
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+.sponsor-poster-btn:hover {
+  transform: translateY(-2px) scale(1.005);
+  box-shadow: 0 28px 70px rgba(0, 0, 0, .75), 0 0 0 1px rgba(255,255,255,.12);
+}
+.sponsor-poster-btn:focus-visible {
+  outline: 3px solid var(--accent, #4ade80); outline-offset: 4px;
+}
+.sponsor-poster-img {
+  display: block; max-width: min(86vw, 680px);
+  max-height: min(70vh, 520px); width: auto; height: auto;
+  object-fit: contain; background: #0a0a0a;
+}
+.sponsor-progress-track {
+  width: min(86vw, 680px); height: 4px;
+  background: rgba(255,255,255,.12); border-radius: 999px; overflow: hidden;
+}
+.sponsor-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent, #4ade80), #22c55e);
+  border-radius: 999px;
+  transition: width 1s linear;
+}
+.sponsor-skip-btn {
+  background: rgba(255,255,255,.1);
+  border: 1px solid rgba(255,255,255,.25);
+  color: #fff;
+  padding: 8px 18px;
+  border-radius: 999px;
+  font-weight: 600; font-size: 13px;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: background .15s, transform .15s;
+}
+.sponsor-skip-btn:hover { background: rgba(255,255,255,.18); transform: scale(1.04); }
+.sponsor-skip-countdown {
+  color: rgba(255,255,255,.55); font-size: 12px; font-weight: 500;
+  padding: 6px 14px;
+}
+@media (max-width: 600px) {
+  .sponsor-poster-img { max-width: 92vw; max-height: 56vh; }
+  .sponsor-progress-track { width: 92vw; }
+  .sponsor-overlay-card { padding: 10px; }
+}
+
+/* ─── Premium countdown badge (profile / role badge area) ───────────── */
+.premium-countdown {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 999px;
+  background: rgba(212,175,55,.12); border: 1px solid rgba(212,175,55,.5);
+  color: #d4af37; font-size: 11px; font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  margin-left: 8px;
+}
+.premium-countdown.expired {
+  background: rgba(239,68,68,.12); border-color: rgba(239,68,68,.5); color: #ef4444;
+}
+.premium-meta-row {
+  display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center;
+  margin-top: 10px; font-size: 12px; color: #aaa;
+}
+.premium-meta-row strong { color: #d4af37; font-weight: 700; margin-right: 4px; }

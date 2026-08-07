@@ -149,6 +149,16 @@ CREATE TABLE IF NOT EXISTS users (
   following          TEXT NOT NULL DEFAULT '[]',
   followers          TEXT NOT NULL DEFAULT '[]',
 
+  -- Premium role time management (added v15).
+  -- premium_granted_at  — ISO timestamp of when the user was granted the
+  --                       "premium user" role. NULL when role != premium user.
+  -- premium_expires_at  — ISO timestamp of when the premium role expires.
+  --                       When now() > premium_expires_at, the server's
+  --                       readFromTables() auto-reverts the user to
+  --                       "free user" and clears both columns.
+  premium_granted_at TEXT,
+  premium_expires_at TEXT,
+
   created_at         TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at         TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -319,6 +329,29 @@ CREATE TABLE IF NOT EXISTS unlocks (
 );
 CREATE INDEX IF NOT EXISTS idx_unlocks_user   ON unlocks (user_id);
 CREATE INDEX IF NOT EXISTS idx_unlocks_anime  ON unlocks (anime_id);
+
+
+-- ---------------------------------------------------------------------
+-- SPONSORS - admin-configured full-screen sponsor banners (added v15).
+-- One row per sponsor. The SponsorOverlay component on the frontend picks
+-- the first enabled & in-window sponsor and shows it as a full-screen
+-- poster for `display_seconds`. The SKIP button always appears after 5 s.
+-- image_url may be a static image (PNG/JPG/WebP) OR an animated GIF /
+-- animated WebP — the overlay just uses <img> which renders both.
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS sponsors (
+  id              TEXT PRIMARY KEY,
+  title           TEXT NOT NULL DEFAULT '',
+  image_url       TEXT NOT NULL DEFAULT '',
+  link_url        TEXT NOT NULL DEFAULT '',
+  display_seconds INTEGER NOT NULL DEFAULT 5,    -- min 5; SKIP appears after 5s
+  start_at        TEXT,                          -- ISO timestamp or NULL
+  end_at          TEXT,                          -- ISO timestamp or NULL
+  enabled         INTEGER NOT NULL DEFAULT 1,    -- 0/1 boolean
+  created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_sponsors_enabled ON sponsors (enabled);
 
 
 -- ---------------------------------------------------------------------

@@ -203,6 +203,17 @@ export type User = {
   watchHistory: WatchHistoryItem[];
   following?: string[];
   followers?: string[];
+  // ─── Premium role time management ─────────────────────────────────
+  // ISO timestamp (UTC) of when the user was granted the "premium user" role.
+  // Set by the admin panel when the role is changed to "premium user".
+  // Cleared when the role is changed to anything else.
+  premiumGrantedAt?: string;
+  // ISO timestamp (UTC) of when the premium role expires. When the current
+  // time passes this timestamp, the user is automatically reverted to the
+  // "free user" role. The expiry check happens on every /api/data read on
+  // the server (so expiry fires even if the user never logs in) AND on
+  // every app load on the client (so the UI updates immediately).
+  premiumExpiresAt?: string;
 };
 
 export type UserRole = "founder" | "co-founder" | "owner" | "admin" | "staff" | "premium user" | "free user";
@@ -270,6 +281,28 @@ export type FooterLink = {
   enabled: boolean;
 };
 
+// ─── Sponsor overlay ──────────────────────────────────────────────────
+// An admin-configured full-screen sponsor banner that pops up when a user
+// opens the site. The banner stays on screen for `displaySeconds` seconds
+// (default 5). After 5 seconds the SKIP button appears; clicking SKIP (or
+// waiting out the full duration) dismisses the banner. Clicking the poster
+// itself opens `linkUrl` in a new tab. Static images (PNG/JPG/WebP) AND
+// animated images (GIF / animated WebP) are supported — we just use <img>
+// which renders both. `startAt` / `endAt` define the active window; outside
+// that window the sponsor is not shown. They are optional (empty = always
+// active until manually disabled or deleted).
+export type Sponsor = {
+  id: string;
+  title: string;
+  imageUrl: string;        // poster URL (static image OR animated gif/webp)
+  linkUrl: string;         // where the user goes when they click the poster
+  displaySeconds: number;  // how long the banner stays on screen (min 5)
+  startAt?: string;        // ISO timestamp — sponsor becomes active at this time
+  endAt?: string;          // ISO timestamp — sponsor stops being active at this time
+  enabled: boolean;        // admin can disable without deleting
+  createdAt: string;
+};
+
 export type NewsArticle = {
   id: string;
   title: string;
@@ -304,6 +337,7 @@ export type AppData = {
   users: User[];
   collections: Collection[];
   news: NewsArticle[];
+  sponsors: Sponsor[];
   ai: AiConfig;
   ads: AdsConfig;
   database: DatabaseConfig;
