@@ -55,11 +55,6 @@ export function Profile({ user, viewer, animes, tab, setTab, go, logout, setMess
         ) : (
           <EmptyContent title="Empty library" text="Saved anime will show here." centered />
         )}
-        {ownProfile && (
-          <div className="profile-bottom-actions">
-            <button className="danger" onClick={logout}>Log Out</button>
-          </div>
-        )}
       </div>
     </div>
   );

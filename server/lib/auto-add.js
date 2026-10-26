@@ -196,6 +196,7 @@ const MAX_PAGES = 180;
 
 const RESUME_KEY = "auto_add_resume_page";      // appmeta key
 const TOGGLE_KEY = "auto_add_enabled";          // appmeta key
+const GENRES_KEY = "auto_add_genres";           // appmeta key — selected genre filter (array)
 
 // ---------------------------------------------------------------------------
 // Discord announcer hook (v18)
@@ -284,6 +285,24 @@ export async function setAutoAddEnabled(enabled) {
 }
 
 // ---------------------------------------------------------------------------
+// Genre filter persistence — the admin selects a set of genres on the
+// AutoAddAnime page; we store them in appmeta so they survive restarts.
+// When non-empty, the importer skips any franchise whose root genres do
+// NOT include at least one of the selected genres (ANY-match semantics).
+// ---------------------------------------------------------------------------
+export async function getAutoAddGenres() {
+  const v = await appmetaGet(GENRES_KEY);
+  if (!Array.isArray(v)) return [];
+  return v.filter((g) => typeof g === "string" && g.length > 0);
+}
+export async function setAutoAddGenres(genres) {
+  const clean = Array.isArray(genres)
+    ? Array.from(new Set(genres.filter((g) => typeof g === "string" && g.length > 0))).sort()
+    : [];
+  await appmetaSet(GENRES_KEY, clean);
+}
+
+// ---------------------------------------------------------------------------
 // State shape (VERBATIM from the tool)
 // ---------------------------------------------------------------------------
 
@@ -302,6 +321,7 @@ function initialState() {
     skipped: 0,
     failed: 0,
     stopRequested: false,
+    forceStopRequested: false,
     lastError: null,
     resumePage: 0,
     enabled: false,
@@ -384,6 +404,18 @@ export function stopAutoAdd() {
   autoAddState.stopRequested = true;
   autoAddState.phase = "stopped";
   pushLog("warn", "Stop requested — will finish the current franchise then halt.");
+  notify();
+}
+
+// Force stop — halts IMMEDIATELY, even mid-franchise / mid-probe.  The run
+// loop and importFranchise both check forceStopRequested via the shouldStop
+// hook and abort on the next await boundary.  Used by the 2-click stop UI
+// (second click within the window sends a force-stop).
+export function forceStopAutoAdd() {
+  autoAddState.forceStopRequested = true;
+  autoAddState.stopRequested = true;
+  autoAddState.phase = "stopped";
+  pushLog("warn", "Force stop requested — halting immediately.");
   notify();
 }
 
@@ -542,6 +574,31 @@ export async function importFranchise(seed, hooks = {}) {
     throw new Error("Could not resolve this anime on AniList");
   }
 
+  // ── Genre filter ────────────────────────────────────────────────────
+  // If the caller supplied a non-empty `genres` set on the hooks, skip this
+  // franchise entirely when NONE of its root genres match.  ANY-match
+  // semantics: a single overlapping genre is enough to keep it.  We do this
+  // AFTER buildFranchise (which already fetched the root + its genres) but
+  // BEFORE the expensive availability probing — so non-matching franchises
+  // cost only one AniList BFS, not a dozen MegaPlay/animesalt HTTP probes.
+  const genreFilter = Array.isArray(hooks.genres) ? hooks.genres : [];
+  if (genreFilter.length > 0) {
+    const rootGenres = Array.isArray(franchise.root?.genres) ? franchise.root.genres : [];
+    const matched = rootGenres.some((g) => genreFilter.includes(g));
+    if (!matched) {
+      pushLog("info", `Skipped (genre filter): ${franchise.title} — genres [${rootGenres.join(", ")}] do not match the selected filter.`);
+      return {
+        franchiseKey: franchise.key,
+        title: franchise.title,
+        animeId: null,
+        seasonsImported: 0,
+        moviesImported: 0,
+        skipped: true,
+        genreSkipped: true,
+      };
+    }
+  }
+
   let existing = await db.anime.getByFranchiseKey(franchise.key);
   // v16 FIX: Also check by mal_id — if the anime exists with a DIFFERENT
   // franchise_key (e.g. from a previous run where the franchise key was
@@ -617,7 +674,7 @@ export async function importFranchise(seed, hooks = {}) {
           episodeCount: Number(season.episodes_count) || 0,
           hooks: {
             log: pushLog,
-            shouldStop: () => hooks.shouldStop && hooks.shouldStop(),
+            shouldStop: () => (hooks.shouldStop && hooks.shouldStop()) || autoAddState.forceStopRequested,
           },
         }).then((availability) => ({ season, availability }))
       )
@@ -625,6 +682,7 @@ export async function importFranchise(seed, hooks = {}) {
 
     for (const { season, availability } of availabilityResults) {
       if (hooks.shouldStop && hooks.shouldStop()) break;
+      if (autoAddState.forceStopRequested) break;
       const sn = Number(season.season_number) || 1;
       const pn = Number(season.part_number) || 1;
       const label = pn > 1
@@ -735,7 +793,12 @@ export async function importFranchise(seed, hooks = {}) {
     // v16: Enrich the TV entry with characters + staff from AniList.
     // This is a separate fetch (the BFS doesn't include character data to
     // stay fast).  Non-fatal — if it fails, the anime is still saved.
-    if (entry?.id && franchise.root?.mal_id) {
+    // SPEED: enrichment is skipped during auto-add runs (hooks.skipEnrich)
+    // because it adds 1-3 extra AniList fetches per franchise with up to
+    // 3 retries × 2-3s backoff each — that's the single biggest per-franchise
+    // latency cost.  Manual Add Anime still enriches (it's a single franchise
+    // so the cost is acceptable, and the user is actively waiting for it).
+    if (entry?.id && franchise.root?.mal_id && !hooks.skipEnrich) {
       await enrichWithCharacters(entry.id, franchise.root.mal_id, franchise.root.anilist_id, pushLog);
     }
   }
@@ -789,7 +852,7 @@ export async function importFranchise(seed, hooks = {}) {
         episodeCount: 1,
         hooks: {
           log: pushLog,
-          shouldStop: () => hooks.shouldStop && hooks.shouldStop(),
+          shouldStop: () => (hooks.shouldStop && hooks.shouldStop()) || autoAddState.forceStopRequested,
         },
       }).then((availability) => ({ movie, availability }))
     )
@@ -797,6 +860,7 @@ export async function importFranchise(seed, hooks = {}) {
 
   for (const { movie, availability } of movieAvailabilityResults) {
     if (hooks.shouldStop && hooks.shouldStop()) break;
+    if (autoAddState.forceStopRequested) break;
 
     stage(`${franchise.title} — ${movie.title_english || movie.title}`);
 
@@ -880,7 +944,8 @@ export async function importFranchise(seed, hooks = {}) {
         description: created.description || movie.description || "",
       });
       // v16: Enrich the movie with characters + staff from AniList.
-      if (created?.id && movie.mal_id) {
+      // SPEED: skipped during auto-add (see TV enrichment comment above).
+      if (created?.id && movie.mal_id && !hooks.skipEnrich) {
         await enrichWithCharacters(created.id, movie.mal_id, movie.anilist_id, pushLog);
       }
       moviesImported++;
@@ -1017,6 +1082,7 @@ export async function startAutoAdd() {
   // Refresh persisted state from DB before starting.
   const enabled = await isAutoAddEnabled();
   const resumeFrom = await loadResumePoint();
+  const genreFilter = await getAutoAddGenres();
 
   autoAddState = {
     ...initialState(),
@@ -1033,6 +1099,9 @@ export async function startAutoAdd() {
   if (resumeFrom > 0) {
     pushLog("info", `Resuming from catalog page ${resumeFrom}.`);
   }
+  if (genreFilter.length > 0) {
+    pushLog("info", `Genre filter active — only franchises matching ANY of [${genreFilter.join(", ")}] will be imported.`);
+  }
 
   const seenMalIds = new Set();
 
@@ -1042,6 +1111,7 @@ export async function startAutoAdd() {
 
     for (let page = startPage; page <= MAX_PAGES; page++) {
       if (autoAddState.stopRequested) break;
+      if (autoAddState.forceStopRequested) break;
       if (!(await isAutoAddEnabled())) {
         // Toggle was switched OFF mid-run — halt completely.
         pushLog("warn", "Toggle switched OFF — stopping Auto Add completely.");
@@ -1090,6 +1160,7 @@ export async function startAutoAdd() {
       // Process the queue ONE FRANCHISE AT A TIME, start to finish.
       while (autoAddState.queue.length > 0) {
         if (autoAddState.stopRequested) break;
+        if (autoAddState.forceStopRequested) break;
         if (!(await isAutoAddEnabled())) {
           pushLog("warn", "Toggle switched OFF — stopping Auto Add completely.");
           autoAddState.phase = "stopped";
@@ -1123,14 +1194,28 @@ export async function startAutoAdd() {
                 autoAddState.currentStage = text;
                 notify();
               },
-              shouldStop: () => autoAddState.stopRequested,
+              shouldStop: () => autoAddState.stopRequested || autoAddState.forceStopRequested,
+              // Genre filter — loaded from appmeta at the start of the run.
+              // importFranchise skips the franchise (cheaply, after the BFS)
+              // when none of its root genres match.
+              genres: genreFilter,
+              // SPEED: skip character/staff enrichment during auto-add.
+              // Enrichment does 1-3 extra AniList fetches per franchise with
+              // retry backoff — that's the dominant per-franchise latency.
+              // Manual Add Anime still enriches (single franchise, user is
+              // actively waiting).
+              skipEnrich: true,
             }
           );
           lastFranchiseKey = result.franchiseKey;
 
           if (result.skipped) {
             autoAddState.skipped++;
-            pushLog("warn", `Skipped (no streamable episodes): ${item.label}`);
+            if (result.genreSkipped) {
+              // Genre-filter skip — already logged inside importFranchise.
+            } else {
+              pushLog("warn", `Skipped (no streamable episodes): ${item.label}`);
+            }
           } else {
             pushLog("success", `Finished: ${result.title} — ${result.seasonsImported} season(s), ${result.moviesImported} movie(s)`);
           }
@@ -1161,6 +1246,7 @@ export async function startAutoAdd() {
       }
 
       if (autoAddState.phase === "stopped") break;
+      if (autoAddState.forceStopRequested) break;
 
       // No inter-page delay — TURBO MODE.
       await saveResumePoint(page + 1);

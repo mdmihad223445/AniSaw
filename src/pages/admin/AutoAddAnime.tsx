@@ -55,6 +55,7 @@ interface AutoAddState {
   skipped: number;
   failed: number;
   stopRequested: boolean;
+  forceStopRequested: boolean;
   lastError: string | null;
   resumePage: number;
   enabled: boolean;
@@ -109,6 +110,31 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
   const [manualMessage, setManualMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [autoScroll, setAutoScroll] = useState<boolean>(true);
 
+  // ── Genre filter state ────────────────────────────────────────────────
+  // Available genres are derived from the existing library's anime (so the
+  // admin sees genres they actually have catalog coverage for).  Selected
+  // genres persist server-side in appmeta so they survive restarts.  When
+  // non-empty, the importer skips any franchise whose root genres do NOT
+  // include at least one of the selected genres (ANY-match semantics).
+  const availableGenres = useMemo(() => {
+    const set = new Set<string>();
+    for (const a of data?.animes ?? []) {
+      const gs = a.genres?.length ? a.genres : (a.genre ? [a.genre] : []);
+      for (const g of gs) if (g) set.add(g);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [data?.animes]);
+  const [selectedGenres, setSelectedGenres] = useState<Set<string>>(new Set());
+  const [genresDirty, setGenresDirty] = useState<boolean>(false);
+
+  // ── 2-click stop state ────────────────────────────────────────────────
+  // 1st click on Stop  = graceful stop (finishes current franchise, then halts)
+  // 2nd click within FORCE_STOP_WINDOW ms = force stop (halts immediately,
+  //   even mid-franchise / mid-probe).  The button label + title change to
+  //   tell the user a second click will force-stop.
+  const FORCE_STOP_WINDOW = 4000;
+  const [firstStopAt, setFirstStopAt] = useState<number>(0);
+
   // v17: Clear-library confirmation modal state.  Previously this used two
   // native confirm() dialogs — the user wanted a real confirmation BUTTON.
   // Now clicking "Clear library" opens a modal with a confirm button that
@@ -120,15 +146,16 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
   const logContainerRef = useRef<HTMLDivElement | null>(null);
 
   // -------------------------------------------------------------------------
-  // Initial load: fetch status + toggle state + buffered logs.
+  // Initial load: fetch status + toggle state + buffered logs + saved genres.
   // -------------------------------------------------------------------------
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [status, toggle, logsResp] = await Promise.all([
+      const [status, toggle, logsResp, genresResp] = await Promise.all([
         apiGet("/api/auto-add/status"),
         apiGet("/api/auto-add/toggle"),
         apiGet("/api/auto-add/logs"),
+        apiGet("/api/auto-add/genres"),
       ]);
       if (cancelled) return;
       if (status?.ok) {
@@ -139,6 +166,10 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
       }
       if (toggle?.ok) setEnabled(Boolean(toggle.enabled));
       if (logsResp?.ok && Array.isArray(logsResp.logs)) setLogs(logsResp.logs);
+      if (genresResp?.ok && Array.isArray(genresResp.genres)) {
+        setSelectedGenres(new Set(genresResp.genres));
+        setGenresDirty(false);
+      }
     })();
     return () => { cancelled = true; };
   }, []);
@@ -264,18 +295,51 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
       return;
     }
     if (state?.running) return;
-    const r = await apiPost("/api/auto-add/start");
+    // Pass the currently-selected genres so the server has them even if the
+    // admin navigates away after starting.  The server also persists them.
+    const r = await apiPost("/api/auto-add/start", {
+      genres: Array.from(selectedGenres),
+    });
     if (!r?.ok) {
       setMessage(r?.error || "Failed to start Auto Add.");
     } else {
-      setMessage("Auto Add Anime started.");
+      setMessage(
+        selectedGenres.size > 0
+          ? `Auto Add Anime started — filtering to ${selectedGenres.size} genre(s).`
+          : "Auto Add Anime started."
+      );
     }
   };
 
+  // 2-click stop:
+  //   1st click  → graceful stop (server sets stopRequested; finishes current
+  //                franchise then halts).  We remember the click timestamp.
+  //   2nd click  → if it happens within FORCE_STOP_WINDOW ms of the 1st, send
+  //                a force-stop.  Server sets forceStopRequested which breaks
+  //                out of the current franchise / probe immediately.
+  //   The "Stop" button label changes to "Force Stop" after the 1st click so
+  //   the user knows a second click will halt instantly.
   const handleStop = async () => {
+    const now = Date.now();
+    const withinWindow = now - firstStopAt < FORCE_STOP_WINDOW;
+    if (withinWindow) {
+      // 2nd click — force stop.
+      setFirstStopAt(0);
+      await apiPost("/api/auto-add/force-stop");
+      setMessage("Force stop requested — halting immediately.");
+      return;
+    }
+    // 1st click — graceful stop.
+    setFirstStopAt(now);
     await apiPost("/api/auto-add/stop");
-    setMessage("Stop requested — will finish the current franchise then halt.");
+    setMessage("Stop requested — click again to force stop immediately.");
   };
+
+  // Reset the 2-click window when the run actually stops (so the next run's
+  // first click is treated as a graceful stop, not a force-stop).
+  useEffect(() => {
+    if (!state?.running) setFirstStopAt(0);
+  }, [state?.running]);
 
   const handleToggle = async (next: boolean) => {
     const r = await apiPost("/api/auto-add/toggle", { enabled: next });
@@ -350,6 +414,37 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
     setLogs([]);
   };
 
+  // ── Genre filter actions ──────────────────────────────────────────────
+  const toggleGenre = (g: string) => {
+    setSelectedGenres((prev) => {
+      const next = new Set(prev);
+      if (next.has(g)) next.delete(g); else next.add(g);
+      return next;
+    });
+    setGenresDirty(true);
+  };
+  const selectAllGenres = () => {
+    setSelectedGenres(new Set(availableGenres));
+    setGenresDirty(true);
+  };
+  const deselectAllGenres = () => {
+    setSelectedGenres(new Set());
+    setGenresDirty(true);
+  };
+  const saveGenres = async () => {
+    const r = await apiPost("/api/auto-add/genres", { genres: Array.from(selectedGenres) });
+    if (r?.ok) {
+      setGenresDirty(false);
+      setMessage(
+        selectedGenres.size > 0
+          ? `Genre filter saved — only franchises matching ANY of ${selectedGenres.size} genre(s) will import.`
+          : "Genre filter cleared — all franchises will import."
+      );
+    } else {
+      setMessage(r?.error || "Failed to save genre filter.");
+    }
+  };
+
   const handleManualAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualTitle.trim() || manualBusy) return;
@@ -409,17 +504,6 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
       <div className="admin-section-head">
         <div>
           <h2>Auto Add Anime</h2>
-          <p>
-            Walks the Anikoto catalog page-by-page and imports one complete
-            franchise at a time — every TV season, sequel, prequel, movie,
-            OVA and special that MegaPlay actually streams. Probes
-            animesalt.cx in parallel for HINDI dubs and attaches them to
-            each episode that animesalt hosts. Uses the exact same
-            importer, franchise detection, season discovery, duplicate
-            prevention, episode importing, and update logic as the
-            standalone tool — now with three audio tracks (English /
-            Japanese / Hindi) instead of two.
-          </p>
         </div>
       </div>
 
@@ -428,11 +512,8 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
         <div className="auto-add-toggle-info">
           <strong>Auto Add Anime toggle</strong>
           <span className="muted">
-            When <strong>ON</strong>, the background importer is enabled and
-            will run (and auto-resume after a server restart). When{" "}
-            <strong>OFF</strong>, no background importing runs and the Start
-            button is disabled. State persists across page refresh and
-            server restart.
+            When ON, the background importer runs and auto-resumes after a
+            server restart. When OFF, the Start button is disabled.
           </span>
         </div>
         <label className="auto-add-switch">
@@ -449,17 +530,86 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
         </label>
       </div>
 
+      {/* ====================== Genre filter ========================== */}
+      <div className="admin-panel auto-add-genre-filter">
+        <div className="auto-add-genre-head">
+          <div>
+            <strong>Genre filter</strong>
+            <span className="muted">
+              Only import franchises matching ANY selected genre. Leave empty
+              to import everything.
+            </span>
+          </div>
+          <div className="auto-add-genre-bulk">
+            <button
+              type="button"
+              className="btn-outline"
+              onClick={selectAllGenres}
+              disabled={availableGenres.length === 0}
+            >
+              Select all
+            </button>
+            <button
+              type="button"
+              className="btn-outline"
+              onClick={deselectAllGenres}
+              disabled={selectedGenres.size === 0}
+            >
+              Deselect all
+            </button>
+            <span className="auto-add-genre-count">
+              {selectedGenres.size} / {availableGenres.length} selected
+            </span>
+          </div>
+        </div>
+        {availableGenres.length === 0 ? (
+          <p className="muted auto-add-genre-empty">
+            No genres available yet — genres appear here once your library has
+            anime.
+          </p>
+        ) : (
+          <div className="auto-add-genre-pills">
+            {availableGenres.map((g) => (
+              <button
+                key={g}
+                type="button"
+                className={`auto-add-genre-pill${selectedGenres.has(g) ? " active" : ""}`}
+                onClick={() => toggleGenre(g)}
+              >
+                {g}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="auto-add-genre-save-row">
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={saveGenres}
+            disabled={!genresDirty}
+          >
+            {genresDirty ? "Save genre filter" : "Saved"}
+          </button>
+          {selectedGenres.size > 0 && !genresDirty && (
+            <span className="muted auto-add-genre-active-note">
+              Active — only matching franchises will be imported.
+            </span>
+          )}
+        </div>
+      </div>
+
       {/* ====================== Big Start/Stop button =================== */}
       <div className="admin-panel auto-add-controls">
         <div className="auto-add-big-button-wrap">
           {running ? (
             <button
-              className="auto-add-big-btn auto-add-big-btn-stop"
+              className={`auto-add-big-btn ${firstStopAt ? "auto-add-big-btn-force" : "auto-add-big-btn-stop"}`}
               onClick={handleStop}
               disabled={!enabled}
+              title={firstStopAt ? "Click again to force-stop immediately" : "Stop after the current franchise finishes"}
             >
-              <span className="auto-add-big-btn-icon">■</span>
-              <span>Stop Auto Add Anime</span>
+              <span className="auto-add-big-btn-icon">{firstStopAt ? "⏹" : "■"}</span>
+              <span>{firstStopAt ? "Force Stop Now" : "Stop Auto Add Anime"}</span>
             </button>
           ) : (
             <button
@@ -557,11 +707,6 @@ export function AutoAddAnime({ data, currentUser, setMessage, refreshData }: Aut
       {/* ====================== Manual add ============================== */}
       <div className="admin-panel auto-add-manual">
         <h3>Manual Add Anime</h3>
-        <p className="muted">
-          Type a title. Uses the same franchise importer as the auto run —
-          pulls the entire franchise (every season, sequel, prequel, movie)
-          in one shot.
-        </p>
         <form className="auto-add-manual-form" onSubmit={handleManualAdd}>
           <input
             type="text"

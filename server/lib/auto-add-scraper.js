@@ -432,11 +432,23 @@ export async function probeMegaPlayEpisodeCount(malId, language = "sub") {
   if (!(await probeMegaPlayEpisode(malId, 1, language))) return 0;
 
   const checkpoints = [12, 24, 25, 26, 50, 100, 150, 200, 300, 500, 750, 1000, 1500];
+
+  // SPEED: probe ALL checkpoints IN PARALLEL instead of one-at-a-time.
+  // Old code looped sequentially — for a 24-episode anime that was 3
+  // sequential HTTP round-trips (12 yes, 24 yes, 25 no) plus the binary
+  // search.  Now all 13 checkpoints fire in one parallel batch; we then
+  // find the boundary (last-existing checkpoint vs first-missing) and
+  // binary-search only the small gap between them.  For most anime this
+  // turns ~5 sequential probes into 1 parallel batch + 2-3 binary probes.
+  const probeResults = await Promise.all(
+    checkpoints.map((ep) =>
+      probeMegaPlayEpisode(malId, ep, language).then((exists) => ({ ep, exists }))
+    )
+  );
   let lastExists = 1;
   let firstMissing = null;
-
-  for (const ep of checkpoints) {
-    if (await probeMegaPlayEpisode(malId, ep, language)) {
+  for (const { ep, exists } of probeResults) {
+    if (exists) {
       lastExists = ep;
     } else {
       firstMissing = ep;

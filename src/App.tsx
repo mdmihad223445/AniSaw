@@ -61,7 +61,33 @@ export default function App() {
       adAnalytics: { totalViews: 0, rewardedCompletions: 0, failedCompletions: 0, revenueEstimate: 0, rpm: 0 }
     };
   });
-  const [page, setPage] = useState<Page>("home");
+  // v25 FIX: Initialise `page` from the current URL SYNCHRONOUSLY on first
+  // render. Previously `page` started as "home" and was only corrected to
+  // the real route (e.g. "admin", "catalog") INSIDE the async
+  // seedData().then(...) callback — which meant for the first 1-3 seconds
+  // (while the server responds) the user saw the Home page even when they
+  // had /admin or /catalog in the URL bar.  Now we read window.location
+  // synchronously so the correct page renders immediately.  Routes that
+  // need slug→id resolution (anime, watch, collectionView, profile) are
+  // still finalised inside the effect below (they need the loaded anime
+  // list to resolve slugs), but the page SHELL is correct from frame one.
+  const [page, setPage] = useState<Page>(() => {
+    if (typeof window === "undefined") return "home";
+    const p = window.location.pathname;
+    if (p === "/" || p === "/home") return "home";
+    if (p === "/catalog") return "catalog";
+    if (p === "/news") return "news";
+    if (p === "/collections" || p === "/collection") return "collections";
+    if (p === "/admin" || p.startsWith("/admin/")) return "admin";
+    if (p === "/settings") return "settings";
+    if (p === "/profile" || p.startsWith("/profile/")) return "profile";
+    if (p.startsWith("/collection/")) return "collectionView";
+    if (p.startsWith("/anime/")) return "anime";
+    if (p.startsWith("/watch/")) return "watch";
+    if (p === "/terms") return "terms";
+    if (p === "/sitemap") return "sitemap";
+    return "home";
+  });
   const [activeId, setActiveId] = useState("");
   const [articleId, setArticleId] = useState("");
   const [watchIds, setWatchIds] = useState({ animeId: "", episodeId: "" });
@@ -506,33 +532,29 @@ export default function App() {
     }
   }
 
-  // v16 FIX: Global auto-refresh while the Auto Add Anime background importer
-  // is running.  Even if the user is NOT on the Auto Add admin page (e.g.
-  // they're on Home, Catalog, or the Anime List), this polls /api/auto-add/status
-  // every 5 seconds and refreshes the full AppData if the importer is running.
-  // This means newly imported anime appear on Home/Catalog/Admin INSTANTLY
-  // without the user needing to refresh the page.
-  useEffect(() => {
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const r = await fetch("/api/auto-add/status", { cache: "no-store" });
-        if (!r.ok) return;
-        const json = await r.json() as { ok: boolean; state?: { running?: boolean } };
-        if (cancelled) return;
-        if (json.ok && json.state?.running) {
-          // Importer is running — refresh data so new anime appear
-          await refreshData();
-        }
-      } catch {
-        // Server unreachable — non-fatal, will retry next interval
-      }
-    };
-    // Poll every 5 seconds. This is lightweight (a single SELECT COUNT(*)
-    // on the server side + a /api/data fetch only when the importer is running).
-    const interval = setInterval(poll, 5000);
-    return () => { cancelled = true; clearInterval(interval); };
-  }, []);
+  // v25 FIX: The global auto-refresh poll that used to live here has been
+  // REMOVED.  It was the root cause of three user-visible bugs:
+  //
+  //   1. Catalog "Show More" resetting to the top every few seconds — the
+  //      poll called refreshData() every 5s, which replaced the `data`
+  //      object.  Catalog's useEffect([..., animes]) saw a new array
+  //      reference and reset visibleCount back to INITIAL_VISIBLE, losing
+  //      the user's "Show More" progress and snapping scroll to the top.
+  //
+  //   2. News admin form text disappearing while typing — NewsAdmin has a
+  //      useEffect([data.news, selectedId]) that reloads the draft from
+  //      the server.  The poll's refreshData() changed data.news, firing
+  //      the effect and overwriting the user's unsaved typing.
+  //
+  //   3. General page "jumping" — any component whose state was derived
+  //      from `data` via useEffect would reset on every poll cycle.
+  //
+  // The AutoAddAnime admin page STILL has its own 3-second poll (in
+  // AutoAddAnime.tsx) — but that only runs while the user is ON the Auto
+  // Add tab AND the importer is running.  That's the right scope: live
+  // updates when you're watching the importer, no interference anywhere
+  // else.  Users who want to see newly imported anime on Catalog/Home can
+  // refresh manually.
 
   function go(next: Page, id = "") {
     setPage(next);

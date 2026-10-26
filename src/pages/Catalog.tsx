@@ -112,12 +112,16 @@ export function Catalog({ animes, go, settings }: { animes: Anime[]; go: (p: Pag
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE);
 
   // Reset the visible count whenever ANY filter changes (so the user
-  // doesn't see stale cards from the previous filter context) OR when
-  // the source animes array reference changes (so a data refresh during
-  // auto-add doesn't strand a stale visibleCount above the new shorter list).
+  // doesn't see stale cards from the previous filter context).
+  // v25 FIX: Removed `animes` from the dependency array.  Previously a
+  // data refresh (e.g. the AutoAddAnime tab's poll) would create a new
+  // `animes` array reference, firing this effect and resetting
+  // visibleCount back to INITIAL_VISIBLE — which threw away the user's
+  // "Show More" progress and snapped scroll to the top every few seconds.
+  // Now visibleCount only resets when the user actually changes a filter.
   useEffect(() => {
     setVisibleCount(INITIAL_VISIBLE);
-  }, [genre, studio, year, season, language, animes]);
+  }, [genre, studio, year, season, language]);
 
   // Pre-slice the list to the visible count. Slicing is O(k) where k is
   // the visible count, NOT the total — so even with 5000+ anime the
@@ -172,7 +176,7 @@ export function Catalog({ animes, go, settings }: { animes: Anime[]; go: (p: Pag
       </aside>
       <section>
         <div className="catalog-header">
-          <h2>{sorted.length} Titles</h2>
+          <h2>{sorted.length > 0 ? `${sorted.length} Titles` : "Catalog"}</h2>
           <div className="catalog-header-right">
             <button
               className="filter-toggle-btn"
@@ -185,6 +189,11 @@ export function Catalog({ animes, go, settings }: { animes: Anime[]; go: (p: Pag
           </div>
         </div>
         <div className="anime-grid">{visible.map((a) => <AnimeCard key={a.id} anime={a} go={go} />)}</div>
+        {sorted.length === 0 && (
+          <div className="catalog-empty-state muted">
+            No anime found. {activeFilterCount > 0 ? "Try clearing your filters." : "Add anime from the Admin panel to populate the catalog."}
+          </div>
+        )}
         {hasMore && (
           <div className="home-show-more-wrap">
             <button className="home-show-more" onClick={showMore}>Show More</button>

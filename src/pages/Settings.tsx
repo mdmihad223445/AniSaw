@@ -264,7 +264,6 @@ export function Settings({ user, emailConfig, isAdmin, updateUser, go, logout, s
         <button className={tab === "security" ? "active" : ""} onClick={() => setTab("security")}>Security info</button>
         <button className={tab === "devices" ? "active" : ""} onClick={() => setTab("devices")}>Devices</button>
         {isAdmin && <button onClick={() => go("admin")}>Admin panel</button>}
-        <button className="danger-link" onClick={logout}>LogOut</button>
       </aside>
       <section className="settings-content">
         {tab === "account" ? (
@@ -402,8 +401,6 @@ export function Settings({ user, emailConfig, isAdmin, updateUser, go, logout, s
                 </div>
               )}
             </div>
-
-            <button className="danger full" style={{ marginTop: 24 }} onClick={logout}>LogOut</button>
           </div>
         ) : tab === "devices" ? (
           <DevicesPanel user={user} emailConfig={emailConfig} setMessage={setMessage} />

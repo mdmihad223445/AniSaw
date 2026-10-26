@@ -59,11 +59,14 @@ import {
 import {
   startAutoAdd,
   stopAutoAdd,
+  forceStopAutoAdd,
   getAutoAddState,
   refreshAutoAddStateFromDb,
   onAutoAddProgress,
   isAutoAddEnabled,
   setAutoAddEnabled,
+  getAutoAddGenres,
+  setAutoAddGenres,
   hasResumePoint,
   clearResume,
   clearLibrary,
@@ -3355,7 +3358,7 @@ const server = http.createServer(async (req, res) => {
   //  around that module's exports.
   // =========================================================================
 
-  // POST /api/auto-add/start  — kick off the background importer (no body needed)
+  // POST /api/auto-add/start  { genres?: string[] }  — kick off the background importer
   if (req.url === "/api/auto-add/start" && req.method === "POST") {
     try {
       // If toggle is OFF, refuse to start (matches the user requirement:
@@ -3366,6 +3369,15 @@ const server = http.createServer(async (req, res) => {
         res.end(JSON.stringify({ ok: false, error: "Toggle is OFF. Turn ON the Auto Add Anime toggle first." }));
         return;
       }
+      // Persist the genre filter if the client sent one.  startAutoAdd()
+      // re-reads it from appmeta, so this guarantees the run uses the
+      // genres the admin just selected even if they navigate away.
+      try {
+        const body = await readJson(req);
+        if (body && Array.isArray(body.genres)) {
+          await setAutoAddGenres(body.genres);
+        }
+      } catch { /* empty body is fine — no genre update */ }
       // Fire-and-forget — startAutoAdd runs as a long async task.
       void startAutoAdd().catch((e) => console.warn("[auto-add] start failed:", e?.message || e));
       res.writeHead(200, { "content-type": "application/json" });
@@ -3377,7 +3389,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // POST /api/auto-add/stop  — request a graceful stop
+  // POST /api/auto-add/stop  — request a graceful stop (finishes current franchise)
   if (req.url === "/api/auto-add/stop" && req.method === "POST") {
     try {
       stopAutoAdd();
@@ -3386,6 +3398,47 @@ const server = http.createServer(async (req, res) => {
     } catch (error) {
       res.writeHead(500, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: false, error: error?.message || "Failed to stop Auto Add." }));
+    }
+    return;
+  }
+
+  // POST /api/auto-add/force-stop  — halt IMMEDIATELY (even mid-franchise)
+  if (req.url === "/api/auto-add/force-stop" && req.method === "POST") {
+    try {
+      forceStopAutoAdd();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    } catch (error) {
+      res.writeHead(500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: error?.message || "Failed to force-stop Auto Add." }));
+    }
+    return;
+  }
+
+  // GET /api/auto-add/genres  — read the persisted genre filter
+  if (req.url === "/api/auto-add/genres" && req.method === "GET") {
+    try {
+      const genres = await getAutoAddGenres();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, genres }));
+    } catch (error) {
+      res.writeHead(500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: error?.message || "Genre fetch failed." }));
+    }
+    return;
+  }
+
+  // POST /api/auto-add/genres  { genres: string[] }  — persist the genre filter
+  if (req.url === "/api/auto-add/genres" && req.method === "POST") {
+    try {
+      const body = await readJson(req);
+      const genres = Array.isArray(body?.genres) ? body.genres : [];
+      await setAutoAddGenres(genres);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, genres: await getAutoAddGenres() }));
+    } catch (error) {
+      res.writeHead(500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: error?.message || "Genre save failed." }));
     }
     return;
   }

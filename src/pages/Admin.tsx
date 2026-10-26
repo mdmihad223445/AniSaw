@@ -519,7 +519,14 @@ export function EmailAdmin({ data, commit, setMessage }: { data: AppData; commit
 export function NewsAdmin({ data, commit, currentUser }: { data: AppData; commit: (d: AppData) => void; currentUser: User | null }) {
   const [selectedId, setSelectedId] = useState(data.news[0]?.id ?? "");
   const [draft, setDraft] = useState<NewsArticle>(data.news.find((item) => item.id === selectedId) ?? blankNews());
-  useEffect(() => setDraft(data.news.find((item) => item.id === selectedId) ?? blankNews()), [data.news, selectedId]);
+  // v25 FIX: Only reload the draft when `selectedId` changes — NOT when
+  // `data.news` changes.  The old dependency array included `data.news`,
+  // which meant any external data refresh (e.g. the AutoAddAnime tab's
+  // poll while the importer is running) would fire this effect and
+  // overwrite the user's unsaved typing with the server's saved version.
+  // Now the draft is only reloaded when the user explicitly clicks a
+  // different news item in the sidebar.
+  useEffect(() => setDraft(data.news.find((item) => item.id === selectedId) ?? blankNews()), [selectedId]);
   const save = () => {
     const clean = { ...draft, title: draft.title || "Untitled News", body: draft.body.filter(Boolean).length ? draft.body.filter(Boolean) : [""] };
     const exists = data.news.some((item) => item.id === clean.id);
