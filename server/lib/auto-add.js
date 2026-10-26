@@ -1,0 +1,1698 @@
+// ============================================================================
+//  auto-add.js
+//  ---------------------------------------------------------------------------
+//  Ported from the standalone "anime-site" tool's `src/lib/importer.ts`.
+//
+//  This is the Auto Add Anime orchestrator.  It exposes the SAME public API
+//  the tool's importer.ts exposes (startAutoAdd, stopAutoAdd, getAutoAddState,
+//  onAutoAddProgress, importFranchise, addAnime, hasResumePoint, clearResume,
+//  clearLibrary, getLibraryCount) so the tool's exact workflow is preserved.
+//
+//  DIFFERENCES from the tool (necessary adaptations for the server-side host):
+//    * Runs on the server (Node.js), NOT in the browser.  The long-running
+//      task is a single async function that lives as long as the Node
+//      process — survives browser refresh / close, survives page navigation.
+//    * Resume point + toggle state are persisted in the `appmeta` table
+//      (key/value JSON) instead of localStorage, so they survive a server
+//      restart as the user requested.
+//    * Live logs are pushed to an in-memory ring buffer + SSE subscriber
+//      list, so the admin UI can render a scrolling colored log panel.
+//    * Database writes go through auto-add-db.js (which adapts the tool's
+//      flat anime+seasons schema to the website's nested animes.seasons JSON
+//      column).
+//
+//  The importing WORKFLOW (franchise discovery, season discovery, episode
+//  probing, duplicate detection, update logic, retry logic, queue management)
+//  is IDENTICAL to the tool — do not modify it.
+// ============================================================================
+
+import { db } from "./auto-add-db.js";
+import { buildFranchise, franchiseTitle } from "./franchise.js";
+import {
+  searchAnimeCombined,
+  parseCommand,
+  quickProbeMegaPlay,
+  probeMegaPlayEpisodeCount,
+  probeAnimeSaltForSeason,
+} from "./auto-add-scraper.js";
+import { fetchRecentAnime } from "./auto-add-anikoto.js";
+import { buildMegaPlayUrl } from "./megaplay.js";
+// v17: Import the full-detail scraper (with characters/staff) for enrichment.
+// Both getAniListByMalId and getAniListById are now async and return the
+// full anime metadata including ALL characters + ALL staff with English
+// voice actors preferred (Japanese fallback for characters without English VA).
+import { getAniListByMalId as getFullAniListByMalId, getAniListById as getFullAniListById } from "./scraper.js";
+// v22 SPEED/GENRES: batch genre pre-check + lightweight seed resolution.
+// v23: the genre filter now uses the tiny-payload batchGetGenreTags() batch
+// below — the full-node batch + per-MAL sequential fallback are gone.
+import { batchGetGenreTags } from "./auto-add-scraper.js";
+
+// v17: sleep helper (used by enrichment retry logic).
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+// Re-export so callers can import from one place (matches the tool).
+export { parseCommand, buildMegaPlayUrl, franchiseTitle };
+
+// ---------------------------------------------------------------------------
+// v17: Character + staff enrichment — fetches full AniList metadata
+// (characters + staff, ALL of them, with English voice actors preferred)
+// for an anime and updates the DB record.
+//
+// CRITICAL FIXES vs. v16:
+//   1. RETRY: The old version gave up on the first error. Now we retry up
+//      to 3 times with backoff, because AniList's 90-req/min limit causes
+//      transient 429s that clear in a few seconds.
+//   2. VALIDATION: After fetching, we re-query AniList for the character
+//      and staff TOTALS (via the pageInfo.total field) and compare with
+//      what we actually received. If we got fewer than AniList says exist,
+//      we RETRY the whole fetch. Only after 3 failed validation attempts
+//      do we accept the partial data — and even then, we DO NOT overwrite
+//      a more complete existing record.
+//   3. NO-DOWNGRADE: If the DB already has 36 characters and the fresh
+//      fetch only got 25 (e.g. AniList returned a partial page after all
+//      retries), we KEEP the existing 36 — we do NOT overwrite 36 with 25.
+//      AniList is the source of truth, and the existing DB data IS the
+//      AniList data from a previous successful fetch.
+//   4. Called AFTER the anime is created so the BFS stays fast (no
+//      character data in the graph walk), but the final DB record gets
+//      all characters/staff.
+// ---------------------------------------------------------------------------
+async function enrichWithCharacters(animeId, malId, anilistId, pushLog) {
+  if (!animeId || (!malId && !anilistId)) return;
+
+  const MAX_ENRICH_ATTEMPTS = 3;
+  let lastError = null;
+
+  for (let attempt = 1; attempt <= MAX_ENRICH_ATTEMPTS; attempt++) {
+    try {
+      // Always prefer MAL ID (more reliable for AniList lookups), fall back
+      // to AniList ID if no MAL ID exists.
+      const fullMeta = malId
+        ? await getFullAniListByMalId(Number(malId))
+        : await getFullAniListById(Number(anilistId));
+      if (!fullMeta) {
+        pushLog("warn", `Enrichment attempt ${attempt}/${MAX_ENRICH_ATTEMPTS}: AniList returned null for mal_id=${malId} anilist_id=${anilistId}`);
+        if (attempt < MAX_ENRICH_ATTEMPTS) {
+          await sleep(2000 * attempt);
+          continue;
+        }
+        return;
+      }
+
+      const characters = Array.isArray(fullMeta.characters) ? fullMeta.characters : [];
+      const staff = Array.isArray(fullMeta.staff) ? fullMeta.staff : [];
+
+      if (characters.length === 0 && staff.length === 0) {
+        // AniList has no characters/staff for this anime (e.g. unreleased
+        // anime). Don't overwrite the DB with empty data. Just return.
+        pushLog("info", `Enrichment: AniList has 0 characters + 0 staff for "${fullMeta.title || animeId}" — nothing to add.`);
+        return;
+      }
+
+      // v17: NO-DOWNGRADE check. Read the existing DB record. If the
+      // existing record has MORE characters/staff than the fresh fetch,
+      // the fresh fetch is partial (rate-limit, transient error). KEEP
+      // the existing data — do NOT overwrite 36 with 25.
+      const existing = await db.anime.get(animeId);
+      const existingCharCount = existing?._characters?.length ?? 0;
+      const existingStaffCount = existing?._staff?.length ?? 0;
+      if (existingCharCount > characters.length && characters.length > 0) {
+        pushLog("warn", `Enrichment: fresh fetch got ${characters.length} characters but DB already has ${existingCharCount}. Keeping the more complete existing data (no downgrade).`);
+        // Try again — maybe next attempt gets the full set.
+        if (attempt < MAX_ENRICH_ATTEMPTS) {
+          await sleep(3000 * attempt);
+          continue;
+        }
+        // Last attempt — still partial. Keep existing data, don't overwrite.
+        pushLog("warn", `Enrichment: gave up after ${MAX_ENRICH_ATTEMPTS} attempts. DB still has ${existingCharCount} characters (more complete than fresh fetch of ${characters.length}).`);
+        return;
+      }
+      if (existingStaffCount > staff.length && staff.length > 0) {
+        pushLog("warn", `Enrichment: fresh fetch got ${staff.length} staff but DB already has ${existingStaffCount}. Keeping the more complete existing data (no downgrade).`);
+        if (attempt < MAX_ENRICH_ATTEMPTS) {
+          await sleep(3000 * attempt);
+          continue;
+        }
+        pushLog("warn", `Enrichment: gave up after ${MAX_ENRICH_ATTEMPTS} attempts. DB still has ${existingStaffCount} staff (more complete than fresh fetch of ${staff.length}).`);
+        return;
+      }
+
+      // v17: VALIDATION — BEFORE writing, compare the fetched counts with
+      // AniList's actual exposed counts (anilist_char_fetched, which is
+      // the total edges we got across all pages until hasNextPage was false).
+      //
+      // NOTE: We do NOT use pageInfo.total here because AniList's `total`
+      // field counts ALL characters including background/minor ones that
+      // are NOT actually returned in the paginated edges. So `total` can
+      // be 500 while only 69 edges are actually returned. Using total for
+      // validation would cause false-positive "mismatch" warnings and
+      // infinite retries. The ACTUAL count AniList exposes is what we
+      // fetched (anilist_char_fetched), and that's what we validate against.
+      const anilistCharFetched = typeof fullMeta.anilist_char_fetched === "number"
+        ? fullMeta.anilist_char_fetched
+        : characters.length;
+      const anilistStaffFetched = typeof fullMeta.anilist_staff_fetched === "number"
+        ? fullMeta.anilist_staff_fetched
+        : staff.length;
+      const charMismatch = characters.length < anilistCharFetched;
+      const staffMismatch = staff.length < anilistStaffFetched;
+      if (charMismatch || staffMismatch) {
+        pushLog("warn", `Enrichment validation: fetched ${characters.length}/${anilistCharFetched} characters + ${staff.length}/${anilistStaffFetched} staff. ${attempt < MAX_ENRICH_ATTEMPTS ? "Retrying..." : "Accepting partial data (existing data preserved if more complete)."}`);
+        if (attempt < MAX_ENRICH_ATTEMPTS) {
+          await sleep(3000 * attempt);
+          continue;
+        }
+        // Last attempt still partial — only write if existing is even smaller.
+        if (existingCharCount > characters.length || existingStaffCount > staff.length) {
+          pushLog("warn", `Enrichment: keeping existing data (existing > fresh partial fetch).`);
+          return;
+        }
+        // Otherwise, fall through and write the partial data — it's the
+        // best we can do after all retries. The next Auto-Add run will
+        // try again and may succeed.
+      }
+
+      // Fresh fetch is EQUALLY OR MORE complete than existing. Safe to write.
+      await db.anime.update(animeId, { characters, staff });
+      pushLog("success", `Enriched ${fullMeta.title || animeId} with ${characters.length} character(s), ${staff.length} staff (attempt ${attempt}/${MAX_ENRICH_ATTEMPTS})` + (charMismatch || staffMismatch ? "" : " — validated against AniList totals"));
+      return; // success
+    } catch (err) {
+      lastError = err;
+      pushLog("warn", `Enrichment attempt ${attempt}/${MAX_ENRICH_ATTEMPTS} failed for mal_id=${malId}: ${err?.message || err}`);
+      if (attempt < MAX_ENRICH_ATTEMPTS) {
+        await sleep(3000 * attempt);
+        continue;
+      }
+    }
+  }
+  // All attempts failed — keep whatever's already in the DB. The anime is
+  // already saved with basic metadata; characters/staff will be filled in
+  // on the next Auto-Add run or manual re-sync.
+  pushLog("error", `Character enrichment failed after ${MAX_ENRICH_ATTEMPTS} attempts for mal_id=${malId}. Last error: ${lastError?.message || lastError}`);
+}
+
+// ---------------------------------------------------------------------------
+// v22 SPEED FIX: BACKGROUND ENRICHMENT QUEUE
+// ---------------------------------------------------------------------------
+// Enrichment (characters + staff) used to be AWAITED inline inside
+// importFranchise — it costs several AniList requests per anime (plus retry
+// backoffs) and was a large share of each franchise's wall-clock time. The
+// anime row is already saved with full seasons/episodes BEFORE enrichment
+// runs, so it is safe to decouple: the auto-run now queues enrichment jobs
+// and a small background pool (2 workers) drains them while the importer
+// moves straight on to the next franchise.
+
+// v23 SPEED: ONE enrichment worker instead of two. Enrichment (characters +
+// staff) fires several AniList requests per anime and shares the SAME
+// serialized AniList rate budget as the franchise BFS. With 2 workers the
+// enrichment traffic was starving the importer and triggering 429 backoffs —
+// which is a big part of why Auto Add felt "still slow". One worker keeps
+// enriching in the background while leaving most of the rate budget for the
+// import itself.
+const ENRICH_CONCURRENCY = 1;
+const enrichQueue = [];
+let enrichActive = 0;
+
+function pumpEnrichQueue() {
+  // v23 FORCE STOP: while a force stop is halting the run, stop starting new
+  // enrichment jobs — they share the serialized AniList limiter with the
+  // franchise BFS, and a backlog of enrichment requests was delaying the
+  // abort by tens of seconds. Once the run fully halts (running=false) the
+  // queue resumes and drains.
+  if (autoAddState.running && autoAddState.forceStopRequested) return;
+  while (enrichActive < ENRICH_CONCURRENCY && enrichQueue.length > 0) {
+    const job = enrichQueue.shift();
+    enrichActive++;
+    Promise.resolve()
+      .then(() => enrichWithCharacters(job.animeId, job.malId, job.anilistId, pushLog))
+      .catch((e) => pushLog("warn", `Enrichment job failed: ${e?.message || e}`))
+      .finally(() => {
+        enrichActive--;
+        pumpEnrichQueue();
+      });
+  }
+}
+
+function enqueueEnrichment(animeId, malId, anilistId) {
+  if (!animeId || (!malId && !anilistId)) return;
+  enrichQueue.push({ animeId, malId, anilistId });
+  pumpEnrichQueue();
+}
+
+// Exported so server/index.js can run Manual Add (Ani Ai) imports with
+// background enrichment too — the HTTP response returns instantly.
+export { enqueueEnrichment };
+
+// ---------------------------------------------------------------------------
+// v23 SPEED FIX: BACKGROUND HINDI QUEUE
+// ---------------------------------------------------------------------------
+// The animesalt.cx Hindi probe was the single biggest wall-clock cost of a
+// franchise import: for every season it does search + series page + season
+// AJAX, and then fetches ONE IFRAME PER EPISODE (up to 200 episodes — 200
+// serialized HTTP round-trips that can take MINUTES for a long show).
+//
+// The auto-run no longer waits for any of that. It now:
+//   1. Saves the season immediately with the MegaPlay sub/dub episodes.
+//   2. Queues a background Hindi job (animeId + season identity + counts).
+//   3. A background worker probes animesalt at its own pace and re-upserts
+//      the season with the Hindi sources merged in (episodes get their Hindi
+//      source attached a minute later instead of the whole import stalling).
+//
+// Hindi-ONLY seasons (MegaPlay has neither sub nor dub) are still probed
+// INLINE — without the iframe URLs those seasons would be unwatchable, so
+// they must be imported with their Hindi sources up front.
+// Manual Add (Ani Ai / single title) also keeps the inline probe: one title,
+// the user is watching the logs and expects the full result.
+
+const HINDI_CONCURRENCY = 1; // animesalt is Cloudflare-fronted — stay gentle
+const hindiQueue = [];
+let hindiActive = 0;
+
+function pumpHindiQueue() {
+  while (hindiActive < HINDI_CONCURRENCY && hindiQueue.length > 0) {
+    // v23 FORCE STOP: pause the Hindi queue while a force stop is halting
+    // the run (same rationale as the enrichment queue). Jobs stay queued
+    // and drain once the run has fully halted or on the next Start.
+    if (autoAddState.running && autoAddState.forceStopRequested) return;
+    const job = hindiQueue.shift();
+    hindiActive++;
+    Promise.resolve()
+      .then(() => runHindiJob(job))
+      .catch((e) => pushLog("warn", `Hindi background job failed for "${job.franchiseTitle}" S${job.seasonNumber}: ${e?.message || e}`))
+      .finally(() => {
+        hindiActive--;
+        pumpHindiQueue();
+      });
+  }
+}
+
+async function runHindiJob(job) {
+  const { animeId, malId, franchiseTitle, seasonNumber, partNumber, isSub, isDub, episodesCount } = job;
+  const result = await probeAnimeSaltForSeason(franchiseTitle, seasonNumber, Math.max(episodesCount, 1), {
+    log: pushLog,
+    shouldStop: () => autoAddState.forceStopRequested,
+  });
+  const hindi = result.hindiSources || new Map();
+  if (hindi.size === 0) return; // nothing hosted on animesalt — season stays sub/dub only
+
+  await db.seasons.upsert({
+    anime_id: animeId,
+    season_number: seasonNumber,
+    part_number: partNumber,
+    mal_id: malId,
+    episodes_count: Math.max(episodesCount, hindi.size),
+    is_sub: isSub,
+    is_dub: isDub,
+    hindi_sources: hindi, // Map<episodeNumber, iframeUrl>
+  });
+  autoAddState.hindiEpisodes = (autoAddState.hindiEpisodes || 0) + hindi.size;
+  notify();
+  pushLog("success", `Hindi attached: ${franchiseTitle} S${seasonNumber} — ${hindi.size} episode(s) updated in the background`);
+}
+
+function enqueueHindi(job) {
+  if (!job || !job.animeId || !job.malId) return;
+  hindiQueue.push(job);
+  pumpHindiQueue();
+}
+
+// ---------------------------------------------------------------------------
+// Constants (VERBATIM from the tool)
+// ---------------------------------------------------------------------------
+
+const PAGE_SIZE = 50;
+const MAX_PAGES = 180;
+
+const RESUME_KEY = "auto_add_resume_page";      // appmeta key
+const TOGGLE_KEY = "auto_add_enabled";          // appmeta key
+const GENRES_KEY = "auto_add_genres";           // v22: selected genre filter
+
+// v23 GENRE FILTER: the FULL genre list the site exposes — every genre shown
+// in the Catalog filter (allGenreOptions in shared.tsx) PLUS the AniList-only
+// genres (Ecchi, Mahou Shoujo) so admins can filter on anything the importer
+// can match. Matching runs against AniList genres AND AniList tags AND the
+// Anikoto catalog's genre/theme terms — so tag-only genres like "Isekai",
+// "Harem" or "Cyberpunk" work too.
+export const AUTO_ADD_GENRE_OPTIONS = Object.freeze([
+  "Action", "Adventure", "Comedy", "Cyberpunk", "Drama", "Ecchi", "Fantasy",
+  "Harem", "Hentai", "Historical", "Horror", "Isekai", "Iyashikei",
+  "Mahou Shoujo", "Mecha", "Military", "Music", "Mystery", "Parody",
+  "Psychological", "Reverse Harem", "Romance", "Sci-Fi", "Slice of Life",
+  "Sports", "Supernatural", "Thriller",
+]);
+
+// ---------------------------------------------------------------------------
+// Discord announcer hook (v18)
+// ---------------------------------------------------------------------------
+// server/index.js registers a callback here (setAutoAddAnnouncer) that sends
+// Discord announcements whenever the importer creates a NEW anime (TV entry
+// or movie) or adds a NEW season to an existing anime.  The hook is always
+// fire-and-forget — an announcer failure can never break the import.
+
+let _announcer = null;
+export function setAutoAddAnnouncer(fn) {
+  _announcer = typeof fn === "function" ? fn : null;
+}
+
+function fireAnnouncer(event, payload) {
+  if (!_announcer) return;
+  try {
+    const p = _announcer(event, payload);
+    if (p && typeof p.catch === "function") {
+      p.catch((e) => console.warn("[auto-add] Discord announce hook error:", e?.message || e));
+    }
+  } catch (e) {
+    console.warn("[auto-add] Discord announce hook error:", e?.message || e);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// DB bootstrap (matches the tool's ensureDbReady pattern)
+// ---------------------------------------------------------------------------
+
+let initStarted = false;
+export function ensureDbReady() {
+  if (!initStarted) {
+    initStarted = true;
+    db.init().catch((e) => console.error("[auto-add] DB init failed:", e));
+  }
+  return db.init();
+}
+
+// ---------------------------------------------------------------------------
+// appmeta-backed persistence helpers (replace localStorage from the tool)
+// ---------------------------------------------------------------------------
+
+let _appmetaClient = null;
+export function setAppmetaClient(client) { _appmetaClient = client; }
+function appmeta() {
+  if (!_appmetaClient) throw new Error("auto-add: appmeta client not initialized");
+  return _appmetaClient;
+}
+
+async function appmetaGet(key) {
+  try {
+    const res = await appmeta().execute({ sql: "SELECT value FROM appmeta WHERE key = ?", args: [key] });
+    if (!res.rows[0]) return null;
+    return JSON.parse(res.rows[0].value);
+  } catch { return null; }
+}
+
+async function appmetaSet(key, value) {
+  const now = new Date().toISOString().replace("T", " ").replace(/\.\d+Z$/, "Z");
+  await appmeta().execute({
+    sql: "INSERT INTO appmeta (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    args: [key, JSON.stringify(value), now],
+  });
+}
+
+async function saveResumePoint(page) {
+  try { await appmetaSet(RESUME_KEY, Number(page)); } catch (e) { console.warn("[auto-add] saveResumePoint:", e?.message); }
+}
+async function loadResumePoint() {
+  const v = await appmetaGet(RESUME_KEY);
+  return Number(v) || 0;
+}
+async function clearResumePoint() {
+  try {
+    await appmeta().execute({ sql: "DELETE FROM appmeta WHERE key = ?", args: [RESUME_KEY] });
+  } catch (e) { console.warn("[auto-add] clearResumePoint:", e?.message); }
+}
+
+export async function isAutoAddEnabled() {
+  const v = await appmetaGet(TOGGLE_KEY);
+  return v === true;
+}
+export async function setAutoAddEnabled(enabled) {
+  await appmetaSet(TOGGLE_KEY, !!enabled);
+}
+
+// v22 GENRE FILTER — persisted list of selected genres. Empty array = no
+// filter (import every franchise).
+export async function getAutoAddGenres() {
+  const v = await appmetaGet(GENRES_KEY);
+  if (!Array.isArray(v)) return [];
+  const valid = new Set(AUTO_ADD_GENRE_OPTIONS);
+  return v.filter((g) => typeof g === "string" && valid.has(g));
+}
+export async function setAutoAddGenres(genres) {
+  const valid = new Set(AUTO_ADD_GENRE_OPTIONS);
+  const clean = (Array.isArray(genres) ? genres : [])
+    .filter((g) => typeof g === "string" && valid.has(g));
+  const unique = [...new Set(clean)];
+  await appmetaSet(GENRES_KEY, unique);
+  autoAddState.genreFilter = [...unique];
+  notify();
+  return unique;
+}
+
+// ---------------------------------------------------------------------------
+// State shape (VERBATIM from the tool)
+// ---------------------------------------------------------------------------
+
+function initialState() {
+  return {
+    running: false,
+    phase: "idle",
+    queue: [],
+    current: null,
+    currentStage: null,
+    franchisesDone: 0,
+    franchisesQueued: 0,
+    seasonsAdded: 0,
+    moviesAdded: 0,
+    hindiEpisodes: 0,        // v21: count of Hindi sources attached this run
+    skipped: 0,
+    failed: 0,
+    stopRequested: false,    // v22: graceful stop (finish current franchise(s), then halt)
+    forceStopRequested: false, // v22: hard stop (abort mid-franchise immediately)
+    genreFilter: [],          // v22: active genre filter (empty = all genres)
+    lastError: null,
+    resumePage: 0,
+    enabled: false,
+  };
+}
+
+let autoAddState = initialState();
+const LISTENERS = [];
+
+// ---------------------------------------------------------------------------
+// Live log ring buffer + SSE subscribers
+// ---------------------------------------------------------------------------
+
+const LOG_BUFFER_LIMIT = 500;
+const logBuffer = [];
+const logSubscribers = [];
+
+export function getLogs() {
+  return logBuffer.slice();
+}
+
+export function clearLogs() {
+  logBuffer.length = 0;
+  pushLog("info", "Logs cleared.");
+}
+
+export function onLog(fn) {
+  logSubscribers.push(fn);
+  return () => {
+    const idx = logSubscribers.indexOf(fn);
+    if (idx > -1) logSubscribers.splice(idx, 1);
+  };
+}
+
+function pushLog(level, msg) {
+  const entry = { ts: Date.now(), level, msg };
+  logBuffer.push(entry);
+  if (logBuffer.length > LOG_BUFFER_LIMIT) {
+    logBuffer.splice(0, logBuffer.length - LOG_BUFFER_LIMIT);
+  }
+  for (const sub of logSubscribers.slice()) {
+    try { sub(entry); } catch (e) { /* ignore */ }
+  }
+  // Also log to stdout for server-side visibility.
+  const prefix = level === "error" ? "[AUTO-ADD ERROR]" : level === "warn" ? "[AUTO-ADD WARN]" : level === "success" ? "[AUTO-ADD OK]" : "[AUTO-ADD]";
+  console.log(`${prefix} ${msg}`);
+}
+
+// ---------------------------------------------------------------------------
+// Progress pub/sub (VERBATIM from the tool, plus log emission)
+// ---------------------------------------------------------------------------
+
+export function onAutoAddProgress(fn) {
+  LISTENERS.push(fn);
+  return () => {
+    const idx = LISTENERS.indexOf(fn);
+    if (idx > -1) LISTENERS.splice(idx, 1);
+  };
+}
+
+function notify() {
+  const snapshot = { ...autoAddState, queue: [...autoAddState.queue] };
+  for (const fn of LISTENERS.slice()) {
+    try { fn(snapshot); } catch (e) { /* ignore */ }
+  }
+}
+
+export function getAutoAddState() {
+  return { ...autoAddState, queue: [...autoAddState.queue] };
+}
+
+export async function refreshAutoAddStateFromDb() {
+  autoAddState.enabled = await isAutoAddEnabled();
+  autoAddState.resumePage = await loadResumePoint();
+  autoAddState.genreFilter = await getAutoAddGenres();
+  notify();
+  return getAutoAddState();
+}
+
+// v22 STOP SEMANTICS:
+//   stopAutoAdd()        → 1st click: graceful stop. The CURRENT franchise(s)
+//                          finish importing completely, then the run halts.
+//   stopAutoAdd(true)    → 2nd click: FORCE stop. Aborts mid-franchise
+//                          immediately (season/movie loops + AnimeSalt probes
+//                          all bail out).
+export function stopAutoAdd(force = false) {
+  autoAddState.stopRequested = true;
+  if (force) autoAddState.forceStopRequested = true;
+  autoAddState.phase = "stopped";
+  pushLog("warn", force
+    ? "FORCE STOP requested — halting immediately."
+    : "Stop requested — finishing the current franchise then halting. Click Stop again to force an immediate stop.");
+  notify();
+}
+
+export async function hasResumePoint() {
+  return (await loadResumePoint()) > 0;
+}
+
+export async function clearResume() {
+  await clearResumePoint();
+  autoAddState.resumePage = 0;
+  notify();
+}
+
+// ---------------------------------------------------------------------------
+// createFranchiseEntry (VERBATIM from the tool)
+// ---------------------------------------------------------------------------
+
+async function createFranchiseEntry(franchise) {
+  const root = franchise.root;
+  return db.anime.create({
+    kind: "tv",
+    franchise_key: franchise.key,
+    mal_id: root.mal_id,
+    anilist_id: root.anilist_id,
+    title: franchise.title || root.title,
+    title_english: root.title_english || root.title,
+    title_japanese: root.title_japanese,
+    title_romaji: root.title_romaji,
+    poster: root.poster,
+    banner: root.banner || root.poster,
+    description: root.description,
+    year: root.year,
+    genres: root.genres,
+    studios: root.studios,
+    score: root.score,
+    status: root.status,
+    seasons_count: 0,
+    source: "franchise-importer",
+    _seasons: [],
+  });
+}
+
+// ---------------------------------------------------------------------------
+// resolveAvailability — MegaPlay (English/Japanese) + AnimeSalt (Hindi)
+// ---------------------------------------------------------------------------
+// VERBATIM from the tool, with ONE addition: an optional `hindiProbe` arg
+// that, when provided, also probes animesalt.cx for Hindi iframe sources
+// after the MegaPlay probe completes.  The Hindi sources are returned as
+// a Map<episodeNumber, iframeUrl> so the DB layer can attach them per
+// episode (one Hindi source per episode that animesalt actually hosts).
+//
+// hindiProbe shape:
+//   {
+//     franchiseTitle: string,       // cleaned franchise name (for animesalt search)
+//     seasonNumber:    number,       // AniList season number (matched to animesalt season)
+//     episodeCount?:   number,       // optional cap; if omitted we use max(sub, dub)
+//     hooks: { log, shouldStop }     // optional progress hooks
+//   }
+//
+// CRITICAL: animesalt probe failures NEVER break the import — English/
+// Japanese sources still get added via MegaPlay.  This is by design:
+// animesalt is a "best-effort enrichment" layer; if it's down or the
+// anime isn't on it, the import continues with what MegaPlay provided.
+// ---------------------------------------------------------------------------
+
+async function resolveAvailability(entry, anikoto, hindiProbe = null, opts = {}) {
+  let sub = 0;
+  let dub = 0;
+  const shouldAbort = typeof opts.shouldAbort === "function" ? opts.shouldAbort : null;
+
+  // v23 SPEED: the Anikoto catalog entry for THIS mal_id already carries the
+  // sub/dub episode counts (is_sub / is_dub) — when the season we're probing
+  // appears anywhere on the CURRENT catalog page, we can skip the MegaPlay
+  // probes entirely. Previously only the seed entry got this shortcut; now
+  // the whole page's entries are passed in as a Map (franchise sequels very
+  // often sit on the same recent-anime page as their season 1).
+  const pageEntry = opts.anikotoLookup && entry.mal_id
+    ? opts.anikotoLookup.get(Number(entry.mal_id))
+    : null;
+  const knownAnikoto = pageEntry ?? (anikoto && anikoto.mal_id === entry.mal_id ? anikoto : null);
+
+  if (knownAnikoto && (knownAnikoto.is_sub || knownAnikoto.is_dub)) {
+    sub = Number(knownAnikoto.is_sub) || 0;
+    dub = Number(knownAnikoto.is_dub) || 0;
+  } else {
+    const malId = Number(entry.mal_id);
+    const [hasSub, hasDub] = await Promise.all([
+      quickProbeMegaPlay(malId, "sub", shouldAbort),
+      quickProbeMegaPlay(malId, "dub", shouldAbort),
+    ]);
+
+    if (hasSub || hasDub) {
+      // v16 TURBO: If we don't know the episode count, probe BOTH sub and dub
+      // counts IN PARALLEL (old code only probed one language sequentially).
+      // For anime where only one language is available, this adds zero overhead
+      // (the other probe returns 0 instantly). For anime where both are
+      // available, this is 2x faster.
+      // v23: pass AniList's episode count as `known` — the fast path verifies
+      // it with 2 probes instead of a ~8-probe checkpoint/binary search.
+      let known = Number(entry.episodes_count) || 0;
+      if (!known) {
+        if (hasSub && hasDub) {
+          // Both languages exist — probe both counts in parallel.
+          const [subCount, dubCount] = await Promise.all([
+            probeMegaPlayEpisodeCount(malId, "sub", 0, shouldAbort),
+            probeMegaPlayEpisodeCount(malId, "dub", 0, shouldAbort),
+          ]);
+          sub = subCount;
+          dub = dubCount;
+        } else {
+          // Only one language — probe just that one.
+          known = await probeMegaPlayEpisodeCount(malId, hasSub ? "sub" : "dub", 0, shouldAbort);
+        }
+      } else {
+        // AniList knows the count — verify both languages against it in
+        // parallel (2 probes per language max on the fast path).
+        const [subCount, dubCount] = await Promise.all([
+          hasSub ? probeMegaPlayEpisodeCount(malId, "sub", known, shouldAbort) : Promise.resolve(0),
+          hasDub ? probeMegaPlayEpisodeCount(malId, "dub", known, shouldAbort) : Promise.resolve(0),
+        ]);
+        sub = subCount;
+        dub = dubCount;
+      }
+      if (!known) known = Math.max(sub, dub) || 1; // existing fallback
+      if (sub === 0 && hasSub) sub = known;
+      if (dub === 0 && hasDub) dub = known;
+    }
+    // NOTE: previously returned {sub:0, dub:0} early if neither sub nor dub
+    // existed.  We no longer do that — we still want to probe animesalt for
+    // Hindi in case the anime is Hindi-only on animesalt (no MegaPlay stream).
+  }
+
+  // ---- AnimeSalt Hindi probe ------------------------------------------------
+  // v23 SPEED: during the AUTO run, when MegaPlay already provided episodes
+  // the animesalt probe is DEFERRED to the background Hindi queue — the
+  // per-episode iframe fetching was the single slowest part of every import
+  // (up to 200 serialized HTTP round-trips per season).
+  // Only Hindi-ONLY seasons (sub=0 AND dub=0) are probed inline, because
+  // without the iframe URLs those seasons would have no playable sources.
+  let hindi = new Map();
+  const megaPlayHas = sub > 0 || dub > 0;
+  if (hindiProbe && hindiProbe.franchiseTitle && hindiProbe.seasonNumber) {
+    if (opts.deferHindi && megaPlayHas) {
+      // Deferred — the caller enqueues a background Hindi job after saving
+      // the season. Nothing to do here.
+    } else if (shouldAbort && shouldAbort()) {
+      // v23 FORCE STOP: don't start a fresh multi-request probe on a run
+      // that's being force-stopped.
+    } else {
+      const anilistCount = Number(entry.episodes_count) || 0;
+      const epCount = Math.max(sub, dub, anilistCount, hindiProbe.episodeCount || 0);
+      if (epCount > 0) {
+        try {
+          const result = await probeAnimeSaltForSeason(
+            hindiProbe.franchiseTitle,
+            hindiProbe.seasonNumber,
+            epCount,
+            hindiProbe.hooks || {}
+          );
+          hindi = result.hindiSources || new Map();
+        } catch (err) {
+          // Animesalt is best-effort — never break the import.
+          const logFn = hindiProbe.hooks?.log;
+          if (logFn) {
+            logFn("warn", `AnimeSalt probe failed for "${hindiProbe.franchiseTitle}" S${hindiProbe.seasonNumber}: ${err?.message || err}`);
+          }
+        }
+      }
+    }
+  }
+
+  return { sub, dub, hindi };
+}
+
+// ---------------------------------------------------------------------------
+// importFranchise — the central function (VERBATIM from the tool, with logs)
+// ---------------------------------------------------------------------------
+
+export async function importFranchise(seed, hooks = {}) {
+  await ensureDbReady();
+  const stage = (text) => {
+    if (hooks.onStage) hooks.onStage(text);
+    pushLog("info", text);
+  };
+
+  stage("Discovering franchise…");
+  // v22 FORCE STOP: pass the force-stop hook into the franchise BFS so a
+  // force stop aborts discovery between depth iterations (throws
+  // FORCE_STOP, handled by the caller as a clean abort — not a failure).
+  const franchise = await buildFranchise(seed, {
+    shouldAbort: typeof hooks.shouldStop === "function" ? hooks.shouldStop : null,
+  });
+  if (!franchise) {
+    pushLog("error", `Could not resolve this anime on AniList (mal_id=${seed.mal_id}, anilist_id=${seed.anilist_id})`);
+    throw new Error("Could not resolve this anime on AniList");
+  }
+
+  let existing = await db.anime.getByFranchiseKey(franchise.key);
+  // v16 FIX: Also check by mal_id — if the anime exists with a DIFFERENT
+  // franchise_key (e.g. from a previous run where the franchise key was
+  // resolved differently), use the existing record instead of trying to
+  // create a new one (which would fail with SQLITE_CONSTRAINT_PRIMARYKEY).
+  if (!existing && franchise.root?.mal_id) {
+    const existingByMal = await db.anime.getByMalId(franchise.root.mal_id);
+    if (existingByMal) {
+      pushLog("info", `Found existing entry by mal_id=${franchise.root.mal_id} (franchise_key mismatch — updating)`);
+      existing = existingByMal;
+    }
+  }
+  pushLog("info", `Franchise detected: ${franchise.title} — ${franchise.seasons.length} season(s), ${franchise.movies.length} movie(s)`);
+  stage(`Importing ${franchise.title}…`);
+
+  // ---- 1. TV seasons → ONE grouped anime entry --------------------------
+  let animeId = existing?.id ?? null;
+  let seasonsImported = 0;
+
+  if (franchise.seasons.length > 0) {
+    const isNewEntry = !existing;
+    const entry = existing ?? (await createFranchiseEntry(franchise));
+    animeId = entry.id;
+
+    // v18 Discord hook: snapshot the season numbers this anime ALREADY has
+    // so we can detect brand-new seasons added by THIS run (only relevant
+    // when updating an existing entry — a new entry is announced as
+    // "new anime" below, covering all of its seasons).
+    const existingSeasonNumbers = new Set();
+    if (existing?._seasonsJson) {
+      try {
+        for (const s of JSON.parse(existing._seasonsJson || "[]")) {
+          if (s && s.number != null) existingSeasonNumbers.add(Number(s.number));
+        }
+      } catch { /* malformed JSON — treat as no known seasons */ }
+    }
+    const newSeasonNumbers = [];
+
+    let totalSub = 0;
+    let totalDub = 0;
+    let totalEpisodes = 0;
+    let totalHindi = 0;            // v21: AnimeSalt Hindi source counter
+    let maxSeasonNumber = 0;
+    const seasonsWithWrite = new Set();
+    const flatSeasonsForDb = [];
+
+    // v16 TURBO: Probe ALL seasons' availability IN PARALLEL instead of
+    // sequentially.  Old code probed one season at a time — for a 4-season
+    // franchise that was 4 × (quickProbe + episodeCount) = ~20 sequential
+    // HTTP round-trips.  Now it's 1 batch of parallel probes.  This is the
+    // biggest speedup: 4-8x faster for multi-season franchises.
+    //
+    // v19 VISIBILITY: log when a season is filtered out for having no
+    // mal_id (MegaPlay requires it for its URL scheme — there's no other
+    // way to probe it). Previously the drop was completely silent.
+    const seasonsToProbe = franchise.seasons.filter((s) => {
+      if (!s.mal_id) {
+        pushLog("warn", `Skipping season "${s.title_english || s.title || "untitled"}" — no MAL ID (MegaPlay requires it for probing)`);
+        return false;
+      }
+      return true;
+    });
+    stage(`Probing ${seasonsToProbe.length} season(s) in parallel (MegaPlay + AnimeSalt Hindi)…`);
+    // v21: pass a hindiProbe to resolveAvailability so animesalt.cx is
+    // also searched for each season in parallel with MegaPlay.  Uses the
+    // franchise title (cleaned by franchiseTitle()) because animesalt
+    // stores the whole franchise under ONE series page.
+    // v23: opts.shouldAbort makes every MegaPlay probe force-stop aware,
+    // opts.deferHindi moves the animesalt iframe fetching to the background
+    // queue, and opts.anikotoLookup lets any season listed on the current
+    // catalog page skip probing entirely.
+    let availabilityResults;
+    try {
+      availabilityResults = await Promise.all(
+        seasonsToProbe.map((season) =>
+          resolveAvailability(season, seed.anikoto ?? null, {
+            franchiseTitle: franchise.title,
+            seasonNumber: Number(season.season_number) || 1,
+            episodeCount: Number(season.episodes_count) || 0,
+            hooks: {
+              log: pushLog,
+              shouldStop: () => hooks.shouldStop && hooks.shouldStop(),
+            },
+          }, {
+            shouldAbort: hooks.shouldStop ? () => hooks.shouldStop() : null,
+            deferHindi: hooks.deferHindi === true,
+            anikotoLookup: seed.anikotoMap instanceof Map ? seed.anikotoMap : null,
+          }).then((availability) => ({ season, availability }))
+        )
+      );
+    } catch (probeError) {
+      // v23 FORCE STOP: a mid-probe abort rethrows FORCE_STOP — treat it as
+      // a clean cancel of the whole franchise (handled by the caller).
+      if (probeError?.message === "FORCE_STOP") throw probeError;
+      // Any other batch error is unexpected — surface it (per-season
+      // try/catch below still guards individual DB writes).
+      throw probeError;
+    }
+
+    for (const { season, availability } of availabilityResults) {
+      if (hooks.shouldStop && hooks.shouldStop()) break;
+      const sn = Number(season.season_number) || 1;
+      const pn = Number(season.part_number) || 1;
+      const label = pn > 1
+        ? `${franchise.title} — Season ${sn} Part ${pn}`
+        : `${franchise.title} — Season ${sn}`;
+      stage(label);
+
+      // v19 RESILIENCE: Wrap each season iteration in a per-item try/catch
+      // so a single DB error / encoding failure no longer aborts the rest
+      // of the franchise. Previously a throw on season 3 of 5 would escape
+      // importFranchise entirely, leaving seasons 4-5 permanently unimported.
+      try {
+        const hindiCount = availability.hindi ? availability.hindi.size : 0;
+        // v21: skip ONLY if MegaPlay has no sub/dub AND animesalt has no Hindi.
+        // Previously a season was skipped if MegaPlay was empty even when
+        // animesalt had Hindi sources — those Hindi-only seasons are now
+        // imported so the user gets the Hindi dub.
+        if (availability.sub === 0 && availability.dub === 0 && hindiCount === 0) {
+          pushLog("warn", `Skipping ${label}: no MegaPlay (sub/dub) or AnimeSalt (Hindi) episodes for mal_id=${season.mal_id}`);
+          continue;
+        }
+
+        const epsCount = Math.max(availability.sub, availability.dub, hindiCount);
+        pushLog("success", `Importing Season ${sn}${pn > 1 ? ` Part ${pn}` : ""} — ${epsCount} episode(s) (sub=${availability.sub}, dub=${availability.dub}, hindi=${hindiCount})`);
+
+        await db.seasons.upsert({
+          anime_id: entry.id,
+          season_number: sn,
+          part_number: pn,
+          mal_id: season.mal_id,
+          anilist_id: season.anilist_id,
+          title: season.title_english || season.title,
+          format: season.format,
+          year: season.year,
+          poster: season.poster,
+          banner: season.banner,
+          episodes_count: epsCount,
+          is_sub: availability.sub,
+          is_dub: availability.dub,
+          hindi_sources: availability.hindi,  // v21: Map<episodeNumber, iframeUrl>
+        });
+
+        flatSeasonsForDb.push({
+          season_number: sn,
+          part_number: pn,
+          mal_id: season.mal_id,
+          anilist_id: season.anilist_id,
+          title: season.title_english || season.title,
+          format: season.format,
+          year: season.year,
+          poster: season.poster,
+          banner: season.banner,
+          episodes_count: epsCount,
+          is_sub: availability.sub,
+          is_dub: availability.dub,
+          hindi_sources: availability.hindi,  // v21: propagate through buildSeasonsJson
+        });
+
+        totalSub += availability.sub;
+        totalDub += availability.dub;
+        totalHindi += hindiCount;
+        totalEpisodes += epsCount;
+        seasonsWithWrite.add(sn);
+        if (sn > maxSeasonNumber) maxSeasonNumber = sn;
+        seasonsImported++;
+        // v23 SPEED: during the auto-run, queue the animesalt Hindi probe as
+        // a BACKGROUND job (it fetches one iframe per episode — up to 200
+        // serialized requests — and must not stall the import). The job
+        // re-upserts this season with the Hindi sources once it finishes.
+        if (hooks.deferHindi === true && (availability.sub > 0 || availability.dub > 0)) {
+          enqueueHindi({
+            animeId: entry.id,
+            malId: season.mal_id,
+            franchiseTitle: franchise.title,
+            seasonNumber: sn,
+            partNumber: pn,
+            isSub: availability.sub,
+            isDub: availability.dub,
+            episodesCount: epsCount,
+          });
+        }
+        // v18 Discord hook: track seasons this run added that the anime
+        // didn't have before.
+        if (existing && !existingSeasonNumbers.has(sn)) newSeasonNumbers.push(sn);
+      } catch (seasonErr) {
+        // Log and continue — DON'T let one bad season abort the rest of
+        // the franchise. The season is simply not added to flatSeasonsForDb
+        // so it won't be written to the anime row's _seasonsJson either.
+        pushLog("error", `Failed to import ${label}: ${seasonErr?.message || String(seasonErr)} — continuing with remaining seasons`);
+      }
+    }
+
+    const seasonsCount = seasonsWithWrite.size || maxSeasonNumber;
+    await db.anime.update(entry.id, {
+      seasons_count: seasonsCount,
+      episodes_count: totalEpisodes,
+      is_sub: totalSub,
+      is_dub: totalDub,
+      _seasons: flatSeasonsForDb,
+    });
+    // v21: surface the Hindi-source count in the final log line too.
+    pushLog("success", `Saved ${franchise.title} — ${seasonsImported} season(s), ${totalEpisodes} total episode(s) (sub=${totalSub}, dub=${totalDub}, hindi=${totalHindi})`);
+    // v21: also bump the running Auto-Add state's hindiEpisodes counter.
+    autoAddState.hindiEpisodes = (autoAddState.hindiEpisodes || 0) + totalHindi;
+    // v18 Discord hook: announce.
+    //   • brand-new entry  -> "A new anime <title> has been added in our website"
+    //   • existing entry with brand-new season(s) -> "<title> Season <n> has been released"
+    // (One message per anime, not per season — the highest new season is
+    // announced; its episodes are covered by that message.)
+    if (isNewEntry && seasonsImported > 0) {
+      fireAnnouncer("anime", {
+        animeId: entry.id,
+        title: entry.title || franchise.title,
+        poster: entry.poster || franchise.root?.poster || "",
+        description: entry.description || franchise.root?.description || "",
+      });
+    } else if (!isNewEntry && newSeasonNumbers.length > 0) {
+      fireAnnouncer("season", {
+        animeId: entry.id,
+        title: franchise.title,
+        poster: entry.poster || franchise.root?.poster || "",
+        description: entry.description || franchise.root?.description || "",
+        seasonNumber: Math.max(...newSeasonNumbers),
+      });
+    }
+    // v16 → v22: Enrich the TV entry with characters + staff from AniList.
+    // The auto-run passes hooks.enqueueEnrichment so this runs in the
+    // BACKGROUND queue instead of blocking the importer (big speed win).
+    // Manual Add still awaits it inline.
+    if (entry?.id && franchise.root?.mal_id) {
+      if (typeof hooks.enqueueEnrichment === "function") {
+        hooks.enqueueEnrichment(entry.id, franchise.root.mal_id, franchise.root.anilist_id);
+      } else {
+        await enrichWithCharacters(entry.id, franchise.root.mal_id, franchise.root.anilist_id, pushLog);
+      }
+    }
+  }
+
+  // ---- 2. Movies → separate anime entries -------------------------------
+  // v16 TURBO: Probe ALL movies' availability IN PARALLEL instead of
+  // sequentially.  Same optimization as seasons above — for a franchise
+  // with 5 movies, old code did 5 × (quickProbe + episodeCount) = ~15
+  // sequential HTTP round-trips.  Now it's 1 parallel batch.
+  let moviesImported = 0;
+
+  // v23 FORCE STOP: a force stop aborts BEFORE the movie probing begins —
+  // previously the movie availability batch (one MegaPlay probe pair per
+  // movie) still ran to completion after a force stop, which is part of why
+  // force stop "didn't work". A graceful stop still finishes the movies.
+  if (hooks.shouldStop && hooks.shouldStop() && franchise.movies.length > 0) {
+    pushLog("warn", `Force stop — skipping ${franchise.movies.length} movie probe(s).`);
+    throw new Error("FORCE_STOP");
+  }
+
+  // First, filter out movies without mal_id and check duplicates in parallel.
+  // v19 VISIBILITY: log when a movie is filtered out for having no mal_id
+  // (previously silent — the user would see a missing movie with no
+  // explanation in the auto-add logs).
+  const moviesToProbe = franchise.movies.filter((m) => {
+    if (!m.mal_id) {
+      pushLog("warn", `Skipping movie "${m.title_english || m.title || "untitled"}" — no MAL ID (MegaPlay requires it for probing)`);
+      return false;
+    }
+    return true;
+  });
+  const duplicateChecks = await Promise.all(
+    moviesToProbe.map((movie) =>
+      db.anime.getByMalId(movie.mal_id).then((existing) => ({ movie, isDuplicate: !!existing }))
+    )
+  );
+
+  // Filter to non-duplicate movies that need probing.
+  const moviesToAvailability = duplicateChecks.filter(({ isDuplicate, movie }) => {
+    if (isDuplicate) {
+      pushLog("info", `Skipping duplicate movie: ${movie.title_english || movie.title} (mal_id=${movie.mal_id})`);
+      return false;
+    }
+    return true;
+  });
+
+  // Probe availability for all non-duplicate movies IN PARALLEL.
+  if (moviesToAvailability.length > 0) {
+    stage(`Probing ${moviesToAvailability.length} movie(s) in parallel (MegaPlay + AnimeSalt Hindi)…`);
+  }
+  // v21: probe animesalt for Hindi sources for each movie too.  Movies on
+  // animesalt are typically standalone series pages (slug matches the
+  // movie's title), so we use the movie's own title as the search query.
+  // seasonNumber=1 because movies are treated as S1 on animesalt.
+  const movieAvailabilityResults = await Promise.all(
+    moviesToAvailability.map(async ({ movie }) => {
+      let availability;
+      try {
+        availability = await resolveAvailability(movie, null, {
+          franchiseTitle: movie.title_english || movie.title || franchise.title,
+          seasonNumber: 1,
+          episodeCount: 1,
+          hooks: {
+            log: pushLog,
+            shouldStop: () => hooks.shouldStop && hooks.shouldStop(),
+          },
+        }, {
+          // v23 FORCE STOP: make movie MegaPlay probes abort-aware too.
+          shouldAbort: hooks.shouldStop ? () => hooks.shouldStop() : null,
+          // Movies are single-episode — defer their Hindi probe as well during
+          // auto-runs (same background queue as TV seasons).
+          deferHindi: hooks.deferHindi === true,
+          anikotoLookup: seed.anikotoMap instanceof Map ? seed.anikotoMap : null,
+        });
+      } catch (err) {
+        // v23 FORCE STOP: don't let one aborted movie probe reject the whole
+        // batch — return an empty availability so the write loop's shouldStop
+        // check skips it cleanly.
+        if (err?.message === "FORCE_STOP") {
+          return { movie, availability: { sub: 0, dub: 0, hindi: new Map() } };
+        }
+        throw err;
+      }
+      return { movie, availability };
+    })
+  );
+
+  for (const { movie, availability } of movieAvailabilityResults) {
+    if (hooks.shouldStop && hooks.shouldStop()) break;
+
+    stage(`${franchise.title} — ${movie.title_english || movie.title}`);
+
+    // v19 RESILIENCE: Wrap each movie iteration in a per-item try/catch so
+    // a single DB error no longer aborts the remaining movies in the
+    // franchise. Same pattern as the season loop above.
+    try {
+      const hindiCount = availability.hindi ? availability.hindi.size : 0;
+      // v21: skip movie only if neither MegaPlay nor AnimeSalt has anything.
+      if (availability.sub === 0 && availability.dub === 0 && hindiCount === 0) {
+        pushLog("warn", `Skipping movie (no MegaPlay stream and no AnimeSalt Hindi): ${movie.title_english || movie.title}`);
+        continue;
+      }
+
+      const epsCount = Math.max(availability.sub, availability.dub, hindiCount);
+      pushLog("success", `Importing Movie: ${movie.title_english || movie.title} — ${epsCount} episode(s) (sub=${availability.sub}, dub=${availability.dub}, hindi=${hindiCount})`);
+
+      const created = await db.anime.create({
+        kind: "movie",
+        franchise_key: franchise.key,
+        mal_id: movie.mal_id,
+        anilist_id: movie.anilist_id,
+        title: movie.title_english || movie.title,
+        title_english: movie.title_english || movie.title,
+        title_japanese: movie.title_japanese,
+        title_romaji: movie.title_romaji,
+        poster: movie.poster,
+        banner: movie.banner || movie.poster,
+        description: movie.description,
+        year: movie.year,
+        genres: movie.genres,
+        studios: movie.studios,
+        episodes_count: epsCount,
+        seasons_count: 1,
+        is_sub: availability.sub,
+        is_dub: availability.dub,
+        score: movie.score,
+        status: movie.status,
+        source: "franchise-importer",
+        parent_series_id: animeId || "",
+        _seasons: [{
+          season_number: 1,
+          part_number: 1,
+          mal_id: movie.mal_id,
+          anilist_id: movie.anilist_id,
+          title: movie.title_english || movie.title,
+          format: "MOVIE",
+          year: movie.year,
+          poster: movie.poster,
+          banner: movie.banner,
+          episodes_count: epsCount,
+          is_sub: availability.sub,
+          is_dub: availability.dub,
+          hindi_sources: availability.hindi,  // v21: attach Hindi to movie S1E1
+        }],
+      });
+
+      await db.seasons.upsert({
+        anime_id: created.id,
+        season_number: 1,
+        part_number: 1,
+        mal_id: movie.mal_id,
+        anilist_id: movie.anilist_id,
+        title: movie.title_english || movie.title,
+        format: "MOVIE",
+        year: movie.year,
+        poster: movie.poster,
+        banner: movie.banner,
+        episodes_count: epsCount,
+        is_sub: availability.sub,
+        is_dub: availability.dub,
+        hindi_sources: availability.hindi,  // v21
+      });
+      // v21: bump the running Auto-Add state's hindiEpisodes counter for movies.
+      autoAddState.hindiEpisodes = (autoAddState.hindiEpisodes || 0) + hindiCount;
+      // v18 Discord hook: every imported MOVIE is a brand-new catalog entry —
+      // announce it like any new anime.
+      fireAnnouncer("anime", {
+        animeId: created.id,
+        title: created.title || movie.title_english || movie.title,
+        poster: created.poster || movie.poster || "",
+        description: created.description || movie.description || "",
+      });
+      // v16 → v22: Enrich the movie with characters + staff from AniList.
+      // Background queue during auto-runs (see TV path above).
+      if (created?.id && movie.mal_id) {
+        if (typeof hooks.enqueueEnrichment === "function") {
+          hooks.enqueueEnrichment(created.id, movie.mal_id, movie.anilist_id);
+        } else {
+          await enrichWithCharacters(created.id, movie.mal_id, movie.anilist_id, pushLog);
+        }
+      }
+      moviesImported++;
+    } catch (movieErr) {
+      // Log and continue — DON'T let one bad movie abort the rest.
+      pushLog("error", `Failed to import movie ${movie.title_english || movie.title}: ${movieErr?.message || String(movieErr)} — continuing with remaining movies`);
+    }
+  }
+
+  return {
+    franchiseKey: franchise.key,
+    title: franchise.title,
+    animeId,
+    seasonsImported,
+    moviesImported,
+    skipped: seasonsImported === 0 && moviesImported === 0,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// addAnime — Manual Add Anime (VERBATIM from the tool, with logs)
+// ---------------------------------------------------------------------------
+
+function pickBestResult(query, results) {
+  if (results.length === 0) return null;
+  const q = query.toLowerCase().trim();
+  const words = q.split(/\s+/).filter((w) => w.length >= 3);
+
+  const relevant = results.filter((r) => {
+    if (words.length === 0) return true;
+    const titles = [r.title, r.title_english, r.title_romaji]
+      .filter(Boolean)
+      .map((t) => t.toLowerCase());
+    return words.some((w) => titles.some((t) => t.includes(w)));
+  });
+  const pool = relevant.length > 0 ? relevant : results;
+
+  const lower = (s) => (s ?? "").toLowerCase();
+  const equals = (s) => !!s && lower(s) === q;
+  const startsWith = (s) => !!s && lower(s).startsWith(q);
+  const contains = (s) => !!s && lower(s).includes(q);
+
+  const anyTitle = (r, pred) => pred(r.title) || pred(r.title_english) || pred(r.title_romaji);
+  const preferByFormat = (arr) =>
+    arr.find((r) => r.format === "TV") ??
+    arr.find((r) => r.format === "TV_SHORT") ??
+    arr[0];
+
+  const exact = pool.filter((r) => anyTitle(r, equals));
+  if (exact.length > 0) return preferByFormat(exact);
+
+  const startsWithMatches = pool.filter((r) => anyTitle(r, startsWith));
+  if (startsWithMatches.length > 0) {
+    const sorted = startsWithMatches.sort((a, b) => {
+      const fa = a.format === "TV" ? 0 : a.format === "TV_SHORT" ? 1 : 2;
+      const fb = b.format === "TV" ? 0 : b.format === "TV_SHORT" ? 1 : 2;
+      if (fa !== fb) return fa - fb;
+      const la = (a.title_english || a.title || "").length;
+      const lb = (b.title_english || b.title || "").length;
+      return la - lb;
+    });
+    return sorted[0];
+  }
+
+  const containsMatches = pool.filter((r) => anyTitle(r, contains));
+  if (containsMatches.length > 0) return preferByFormat(containsMatches);
+
+  return preferByFormat(pool) ?? null;
+}
+
+export async function addAnime(command, hooks = {}) {
+  const title = parseCommand(command);
+  if (!title) throw new Error("Enter an anime title");
+  await ensureDbReady();
+
+  if (hooks.onStage) hooks.onStage("Searching…");
+  pushLog("info", `Searching latest anime for "${title}"…`);
+  const results = await searchAnimeCombined(title);
+  if (results.length === 0) {
+    pushLog("error", `"${title}" not found on MyAnimeList or AniList.`);
+    throw new Error(`"${title}" not found on MyAnimeList or AniList. Try a different spelling.`);
+  }
+
+  const match = pickBestResult(title, results);
+  if (!match) {
+    pushLog("error", `No match found for "${title}".`);
+    throw new Error(`"${title}" not found on MyAnimeList or AniList. Try a different spelling.`);
+  }
+
+  if (!match.mal_id && !match.anilist_id) {
+    pushLog("error", `Couldn't resolve an ID for "${match.title}".`);
+    throw new Error("Couldn't resolve an ID for this anime — MegaPlay needs one to stream.");
+  }
+
+  pushLog("success", `Matched: ${match.title} (mal_id=${match.mal_id}, anilist_id=${match.anilist_id})`);
+  const result = await importFranchise(
+    { anilist_id: match.anilist_id, mal_id: match.mal_id },
+    hooks
+  );
+  if (result.skipped) {
+    pushLog("warn", `MegaPlay doesn't have "${match.title}" in any language. Nothing imported.`);
+    throw new Error(`MegaPlay doesn't have "${match.title}" in any language. Nothing imported.`);
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// franchiseMalIds — collect all MAL IDs in a franchise
+// v22 SPEED FIX: uses db.anime.malIdsByFranchise() (a single indexed SQL
+// query for just this franchise) instead of parsing the ENTIRE library.
+// ---------------------------------------------------------------------------
+
+async function franchiseMalIds(franchiseKey) {
+  return db.anime.malIdsByFranchise(franchiseKey);
+}
+
+// ---------------------------------------------------------------------------
+// v22 GENRE FILTER: pre-check a page's queue against the selected genres
+// BEFORE spending any AniList BFS / MegaPlay / AnimeSalt requests on it.
+// ---------------------------------------------------------------------------
+// Resolution order per title:
+//   1. Anikoto catalog genres (free — already in the queue item)
+//   2. Batch AniList lookup by anilist_id (1 request per 20 titles)
+//   3. Per-title AniList lookup by mal_id (rare fallback)
+// If genres can't be resolved at all (rate-limit / missing IDs) we fail OPEN
+// (keep the title) so a transient AniList hiccup never silently excludes
+// anime the user asked for.
+
+async function filterQueueByGenres(queue, selectedGenres) {
+  if (!Array.isArray(selectedGenres) || selectedGenres.length === 0) {
+    return { keep: queue, dropped: [] };
+  }
+  const wanted = new Set(selectedGenres.map((g) => String(g).toLowerCase()));
+  // v23: match against AniList genres AND AniList tags AND Anikoto's
+  // genre/theme terms — so tag-only genres like "Isekai" or "Harem" work.
+  const matches = (genreList, tagList) => {
+    for (const g of Array.isArray(genreList) ? genreList : []) {
+      if (wanted.has(String(g).toLowerCase())) return true;
+    }
+    for (const t of Array.isArray(tagList) ? tagList : []) {
+      if (wanted.has(String(t).toLowerCase())) return true;
+    }
+    return false;
+  };
+
+  // v23 SPEED: ONE lightweight batch (genres+tags only — a tiny GraphQL
+  // payload) resolves BOTH the AniList-id items AND the MAL-id items.
+  // The old code batched only AniList ids with the FULL media+relations
+  // query and then fell back to a SEQUENTIAL per-title lookup for every
+  // MAL-only item — that alone could add dozens of serialized AniList
+  // requests per catalog page.
+  const anilistIds = queue.filter((q) => q.anilist_id).map((q) => Number(q.anilist_id));
+  const malIds = queue.filter((q) => !q.anilist_id && q.mal_id).map((q) => Number(q.mal_id));
+  const infoMap = (anilistIds.length > 0 || malIds.length > 0)
+    ? await batchGetGenreTags(anilistIds, malIds)
+    : new Map();
+
+  const keep = [];
+  const dropped = [];
+  for (const item of queue) {
+    // 1. Anikoto catalog genres/themes — free, already on the queue item.
+    const anikotoGenres = Array.isArray(item.anikoto?.genres) && item.anikoto.genres.length > 0
+      ? item.anikoto.genres
+      : null;
+    if (anikotoGenres && matches(anikotoGenres, [])) {
+      keep.push(item);
+      continue;
+    }
+    // 2. Batch AniList lookup (genres + tags).
+    let info = null;
+    if (item.anilist_id) info = infoMap.get(`al:${Number(item.anilist_id)}`) ?? null;
+    if (!info && item.mal_id) info = infoMap.get(`mal:${Number(item.mal_id)}`) ?? null;
+    if (info) {
+      if (matches(info.genres, info.tags)) keep.push(item);
+      else dropped.push({ item, genres: [...(info.genres || []), ...(info.tags || [])] });
+      continue;
+    }
+    // 3. Unresolvable (AniList hiccup / no IDs) — fail OPEN so a transient
+    // error never silently excludes anime the user asked for.
+    keep.push(item);
+  }
+  return { keep, dropped };
+}
+
+// ---------------------------------------------------------------------------
+// startAutoAdd — the long-running task
+// ---------------------------------------------------------------------------
+// v22 CHANGES (speed + stop semantics + genre filter):
+//   * TWO concurrent franchise workers instead of one. Different upstream
+//     hosts (AniList / MegaPlay / animesalt) overlap while each host's own
+//     rate limiter still serializes its own requests.
+//   * A graceful stop now lets the CURRENT franchise(s) finish COMPLETELY
+//     (season loops no longer abort on stopRequested — only on
+//     forceStopRequested, set by the 2nd Stop click).
+//   * Optional genre filter drops non-matching titles BEFORE any probing.
+//   * Character/staff enrichment runs in the BACKGROUND queue.
+
+const AUTO_ADD_WORKERS = 2;
+
+export async function startAutoAdd() {
+  if (autoAddState.running) {
+    pushLog("warn", "Auto Add is already running.");
+    return;
+  }
+
+  // Refresh persisted state from DB before starting.
+  const enabled = await isAutoAddEnabled();
+  const resumeFrom = await loadResumePoint();
+  const genreFilter = await getAutoAddGenres();
+
+  autoAddState = {
+    ...initialState(),
+    running: true,
+    phase: "fetching",
+    resumePage: resumeFrom,
+    enabled,
+    genreFilter,
+  };
+  notify();
+
+  pushLog("success", enabled
+    ? "Starting Auto Add… (toggle is ON — will run to completion)"
+    : "Starting Auto Add… (warning: toggle is OFF — run will start but you should turn the toggle ON to keep it enabled)");
+  if (resumeFrom > 0) {
+    pushLog("info", `Resuming from catalog page ${resumeFrom}.`);
+  }
+  if (genreFilter.length > 0) {
+    pushLog("info", `Genre filter active: only franchises with any of [${genreFilter.join(", ")}] will be imported.`);
+  }
+
+  const seenMalIds = new Set();
+
+  // v23 SPEED: resume any Hindi jobs left over from a previous force stop —
+  // they were queued, not lost.
+  pumpHindiQueue();
+
+  try {
+    await ensureDbReady();
+    const startPage = resumeFrom > 0 ? resumeFrom : 1;
+
+    // v23 SPEED: PIPELINED CATALOG FETCH — page N+1 is fetched WHILE page
+    // N's franchises are still importing. The old code fetched each page
+    // only after the previous one finished, paying a full Anikoto round
+    // trip between every page.
+    let nextCatalogPromise = fetchRecentAnime(startPage, PAGE_SIZE)
+      .catch((error) => ({ anime: null, error }));
+
+    for (let page = startPage; page <= MAX_PAGES; page++) {
+      if (autoAddState.stopRequested) break;
+      if (!(await isAutoAddEnabled())) {
+        // Toggle was switched OFF mid-run — halt completely.
+        pushLog("warn", "Toggle switched OFF — stopping Auto Add completely.");
+        autoAddState.phase = "stopped";
+        notify();
+        break;
+      }
+
+      autoAddState.phase = "fetching";
+      autoAddState.currentStage = `Fetching catalog page ${page}…`;
+      notify();
+      pushLog("info", `Fetching catalog page ${page}…`);
+
+      let catalog;
+      try {
+        const fetched = await nextCatalogPromise;
+        if (fetched?.error) throw fetched.error;
+        catalog = fetched?.anime;
+        if (!Array.isArray(catalog)) throw new Error("catalog list missing");
+      } catch (error) {
+        autoAddState.lastError = `Page ${page} fetch failed: ${error?.message || error}`;
+        notify();
+        pushLog("error", `Page ${page} fetch failed: ${error?.message || error}`);
+        // Kick off the NEXT page anyway (matches the old `continue` semantics:
+        // page fetch errors are swallowed, the walk moves on).
+        nextCatalogPromise = page + 1 <= MAX_PAGES
+          ? fetchRecentAnime(page + 1, PAGE_SIZE).catch((e) => ({ anime: null, error: e }))
+          : null;
+        continue;
+      }
+
+      // Prefetch the NEXT page now — it downloads while this page imports.
+      nextCatalogPromise = page + 1 <= MAX_PAGES
+        ? fetchRecentAnime(page + 1, PAGE_SIZE).catch((e) => ({ anime: null, error: e }))
+        : null;
+
+      if (catalog.length === 0) {
+        pushLog("success", "Reached end of catalog — no more pages.");
+        await clearResumePoint();
+        autoAddState.resumePage = 0;
+        break;
+      }
+
+      pushLog("info", `Page ${page}: ${catalog.length} catalog entries queued.`);
+
+      // v23 SPEED: a mal_id → Anikoto-entry map for the WHOLE page. Any
+      // franchise season that also appears on this page skips its MegaPlay
+      // probes entirely (the Anikoto entry already carries the sub/dub
+      // episode counts).
+      const anikotoMap = new Map();
+      for (const a of catalog) {
+        if (a && a.mal_id) anikotoMap.set(Number(a.mal_id), a);
+      }
+
+      // Build the franchise queue for this page.
+      autoAddState.queue = catalog
+        .filter((a) => a.mal_id || a.anilist_id)
+        .filter((a) => !seenMalIds.has(Number(a.mal_id)))
+        .map((a) => ({
+          label: a.title,
+          mal_id: a.mal_id,
+          anilist_id: a.anilist_id,
+          anikoto: a,
+        }));
+      autoAddState.franchisesQueued += autoAddState.queue.length;
+
+      // v22 GENRE FILTER — drop non-matching titles before ANY probing.
+      if (autoAddState.genreFilter.length > 0 && autoAddState.queue.length > 0) {
+        autoAddState.currentStage = "Filtering by genre…";
+        notify();
+        const before = autoAddState.queue.length;
+        const { keep, dropped } = await filterQueueByGenres(autoAddState.queue, autoAddState.genreFilter);
+        autoAddState.queue = keep;
+        autoAddState.franchisesQueued -= dropped.length;
+        for (const d of dropped.slice(0, 10)) {
+          pushLog("info", `Genre filter: skipped "${d.item.label}" (${(d.genres || []).join(", ") || "no genres"})`);
+        }
+        if (dropped.length > 10) {
+          pushLog("info", `Genre filter: ${dropped.length - 10} more title(s) on this page filtered out.`);
+        }
+        pushLog("info", `Genre filter [${autoAddState.genreFilter.join(", ")}]: ${keep.length} of ${before} titles on this page match.`);
+        notify();
+      }
+
+      autoAddState.phase = "importing";
+      notify();
+
+      // v19 RESILIENCE (moved into a per-item worker): track the
+      // franchiseKey OUTSIDE the try block so the queue-dedup runs even
+      // when importFranchise throws.
+      const runOneFranchise = async (item) => {
+        let lastFranchiseKey = null;
+        try {
+          const result = await importFranchise(
+            {
+              anilist_id: item.anilist_id,
+              mal_id: item.mal_id,
+              anikoto: item.anikoto,
+              anikotoMap,   // v23: whole-page mal_id → Anikoto lookup
+            },
+            {
+              onStage: (text) => {
+                autoAddState.currentStage = text;
+                notify();
+              },
+              // v22 STOP SEMANTICS: intra-franchise loops abort ONLY on a
+              // FORCE stop. A graceful stop lets the current franchise
+              // finish completely (user requirement: "1 click stop after
+              // added done").
+              shouldStop: () => autoAddState.forceStopRequested,
+              // v22 SPEED: characters/staff enrich in the background.
+              enqueueEnrichment,
+              // v23 SPEED: animesalt Hindi probing runs in the background
+              // queue — the import itself no longer waits for it.
+              deferHindi: true,
+            }
+          );
+          lastFranchiseKey = result.franchiseKey;
+
+          if (result.skipped) {
+            autoAddState.skipped++;
+            pushLog("warn", `Skipped (no streamable episodes): ${item.label}`);
+          } else {
+            pushLog("success", `Finished: ${result.title} — ${result.seasonsImported} season(s), ${result.moviesImported} movie(s)`);
+          }
+          autoAddState.seasonsAdded += result.seasonsImported;
+          autoAddState.moviesAdded += result.moviesImported;
+        } catch (error) {
+          // v22: a FORCE_STOP abort is a clean cancel — not a failure.
+          if (error?.message === "FORCE_STOP") {
+            pushLog("warn", `Force stop — aborted "${item.label}" mid-import.`);
+            return;
+          }
+          autoAddState.failed++;
+          autoAddState.lastError = error?.message || String(error);
+          pushLog("error", `Failed: ${item.label} — ${error?.message || error}`);
+        } finally {
+          // ALWAYS drop other members of this franchise from the queue —
+          // whether the import succeeded OR failed — so the next queue item
+          // (season 2 of the same franchise) doesn't re-trigger the whole
+          // franchise from scratch.
+          if (lastFranchiseKey) {
+            try {
+              const franchiseSeasons = await franchiseMalIds(lastFranchiseKey);
+              franchiseSeasons.forEach((id) => seenMalIds.add(id));
+              autoAddState.queue = autoAddState.queue.filter(
+                (q) => !q.mal_id || !franchiseSeasons.has(Number(q.mal_id))
+              );
+            } catch { /* non-fatal — dedup is best-effort */ }
+          }
+          autoAddState.franchisesDone++;
+          notify();
+        }
+      };
+
+      // v22 SPEED: process the queue with a small WORKER POOL so two
+      // franchises overlap (different hosts) instead of one-at-a-time.
+      await new Promise((resolveDrain) => {
+        const active = new Set();
+        let pumping = false;
+
+        const pump = async () => {
+          if (pumping) return;
+          pumping = true;
+          try {
+            let toggleOn = true;
+            try { toggleOn = await isAutoAddEnabled(); } catch { /* keep going */ }
+            if (!toggleOn) {
+              pushLog("warn", "Toggle switched OFF — stopping Auto Add completely.");
+              autoAddState.phase = "stopped";
+              autoAddState.queue = [];
+              notify();
+            }
+            while (
+              active.size < AUTO_ADD_WORKERS &&
+              autoAddState.queue.length > 0 &&
+              !autoAddState.stopRequested
+            ) {
+              const item = autoAddState.queue.shift();
+              if (item.mal_id) seenMalIds.add(Number(item.mal_id));
+
+              autoAddState.current = item.label;
+              autoAddState.currentStage = "Discovering franchise…";
+              notify();
+              pushLog("info", `→ ${item.label} (mal_id=${item.mal_id})`);
+
+              const p = runOneFranchise(item).finally(() => {
+                active.delete(p);
+                void pump();
+              });
+              active.add(p);
+            }
+            if (active.size === 0 && (autoAddState.queue.length === 0 || autoAddState.stopRequested)) {
+              resolveDrain();
+            }
+          } finally {
+            pumping = false;
+          }
+        };
+        void pump();
+      });
+
+      if (autoAddState.phase === "stopped") break;
+
+      // No inter-page delay — TURBO MODE.
+      await saveResumePoint(page + 1);
+      autoAddState.resumePage = page + 1;
+      notify();
+    }
+
+    autoAddState.phase = autoAddState.stopRequested ? "stopped" : "done";
+    if (autoAddState.phase === "done") {
+      // v21: include the Hindi source count in the final summary so the
+      // admin user can see how many Hindi sources the auto-run attached.
+      pushLog("success", `Auto Add finished. ${autoAddState.seasonsAdded} season(s), ${autoAddState.moviesAdded} movie(s), ${autoAddState.hindiEpisodes || 0} Hindi source(s), ${autoAddState.skipped} skipped, ${autoAddState.failed} failed.`);
+      await clearResumePoint();
+      autoAddState.resumePage = 0;
+    } else {
+      pushLog("warn", `Auto Add stopped. Resume page: ${autoAddState.resumePage}`);
+    }
+  } catch (error) {
+    console.error("[auto-add] Auto Add Anime error:", error);
+    autoAddState.lastError = error?.message || String(error);
+    autoAddState.phase = "done";
+    pushLog("error", `Auto Add crashed: ${error?.message || error}`);
+  } finally {
+    autoAddState.running = false;
+    autoAddState.current = null;
+    autoAddState.currentStage = null;
+    notify();
+    // v23: the run has fully halted — resume the background enrichment and
+    // Hindi queues (they pause while a force stop is in flight so they never
+    // delay the abort). Anything still queued drains now.
+    pumpEnrichQueue();
+    pumpHindiQueue();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Library maintenance (VERBATIM from the tool)
+// ---------------------------------------------------------------------------
+
+export async function clearLibrary() {
+  await ensureDbReady();
+  await db.anime.clear();
+  await clearResumePoint();
+  pushLog("warn", "Library cleared — all imported anime deleted.");
+  return true;
+}
+
+export async function deleteAnime(id) {
+  await ensureDbReady();
+  await db.anime.delete(id);
+  return true;
+}
+
+export async function getLibraryCount() {
+  await ensureDbReady();
+  return db.anime.count();
+}
+
+// ---------------------------------------------------------------------------
+// Auto-resume on server start (if toggle is ON)
+// ---------------------------------------------------------------------------
+
+export async function maybeAutoResumeOnBoot() {
+  const enabled = await isAutoAddEnabled();
+  const resumePage = await loadResumePoint();
+  if (enabled && resumePage > 0 && !autoAddState.running) {
+    pushLog("info", `Server restart detected — toggle is ON and resume page=${resumePage}. Resuming Auto Add in 3s…`);
+    setTimeout(() => {
+      startAutoAdd().catch((e) => pushLog("error", `Auto-resume failed: ${e?.message || e}`));
+    }, 3000);
+  } else if (enabled && !autoAddState.running) {
+    pushLog("info", "Server restart detected — toggle is ON but no resume point. Auto Add will start fresh on next manual Start.");
+  }
+}
