@@ -1,0 +1,25 @@
+services:
+  anisaw-node:
+    build: .
+    ports:
+      - "8080:8080"
+    # v14: Mount data.db as a named volume so the file-based database
+    # persists across container restarts.  No Turso credentials needed.
+    volumes:
+      - anisaw-data:/app/data.db
+    # Optional: override the data.db location or HTTP port.
+    # environment:
+    #   - PORT=8080
+    #   - DB_PATH=/app/data.db
+
+  anisaw-php:
+    image: php:8.3-cli
+    working_dir: /app
+    volumes:
+      - ./php:/app
+    command: php -S 0.0.0.0:8090 index.php
+    ports:
+      - "8090:8090"
+
+volumes:
+  anisaw-data:
