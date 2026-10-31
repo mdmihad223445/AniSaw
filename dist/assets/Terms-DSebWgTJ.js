@@ -1,0 +1,1 @@
+import{j as e,M as t}from"./index-Cj1Cwh2m.js";import"./vendor-qr-peGFkwI_.js";import"./vendor-react-BGXFvg5F.js";import"./vendor-editor-DMOCU-nm.js";function i({settings:r}){return e.jsx("div",{className:"page-shell legal-page",children:e.jsx(t,{text:r.termsText})})}export{i as Terms};

@@ -1,0 +1,39 @@
+services:
+  anisaw-node:
+    build: .
+    ports:
+      - "8080:8080"
+    # DATA-INTEGRITY RELEASE: the named volume is now a DIRECTORY (/app/data)
+    # holding data.db (+ its WAL/SHM sidecars). The old compose mounted the
+    # volume directly on the /app/data.db FILE path, which Docker turns into
+    # a directory when the file doesn't exist — SQLite then failed to open
+    # the "database". Container restarts and redeployments now preserve all
+    # accounts, anime, and settings through this volume.
+    volumes:
+      - anisaw-data:/app/data
+    environment:
+      - PORT=8080
+      - DB_PATH=/app/data/data.db
+      # v27.2 — ANISAW_ALLOW_NEW_DB is intentionally NOT set here anymore.
+      # A permanently-set value defeated the missing-database guard (any
+      # restart with a broken volume silently created a NEW empty database,
+      # which looked like "all accounts and anime vanished").
+      #
+      # FIRST deployment on an empty volume — run ONCE, e.g.:
+      #   docker compose run --rm -e ANISAW_ALLOW_NEW_DB=1 anisaw-node
+      # The app then writes the marker file /app/data/.anisaw-db-initialized.
+      # Every later start REQUIRES data.db to exist: if it is missing while
+      # the marker exists, the server refuses to start (exit 1) so data loss
+      # can never masquerade as an empty database.
+
+  anisaw-php:
+    image: php:8.3-cli
+    working_dir: /app
+    volumes:
+      - ./php:/app
+    command: php -S 0.0.0.0:8090 index.php
+    ports:
+      - "8090:8090"
+
+volumes:
+  anisaw-data:
